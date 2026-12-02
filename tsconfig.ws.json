@@ -8,6 +8,8 @@
     { "path": "packages/typespec-client-generator-core/tsconfig.build.json" },
     { "path": "packages/typespec-azure-rulesets/tsconfig.build.json" },
     { "path": "packages/azure-http-specs/tsconfig.build.json" },
+    { "path": "packages/typespec-arm-resource-data/tsconfig.build.json" },
+    { "path": "packages/typespec-data-exporter/tsconfig.build.json" },
     { "path": "packages/typespec-metadata/tsconfig.build.json" },
     { "path": "packages/typespec-azure-examples/tsconfig.build.json" },
     { "path": "packages/samples/tsconfig.build.json" },
