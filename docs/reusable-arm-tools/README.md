@@ -42,7 +42,7 @@ mise exec -- pnpm lint
 
 ## Related repository
 
-The counterpart reusable tooling for Azure REST API specifications will live at **placeholder (branch not yet created)**: <https://github.com/markcowl/azure-rest-api-specs/tree/reusable-tools>. Update this link if that repository publishes the collection under a different branch name.
+Counterpart reusable tooling for Azure REST API specifications: <https://github.com/markcowl/azure-rest-api-specs/tree/reusable-arm-tools>.
 
 ## Copilot collateral
 
