@@ -31,6 +31,7 @@ import { lroMissingPollingMetadataRule } from "./rules/lro-missing-polling-metad
 import { lroResponseMismatchRule } from "./rules/lro-response-mismatch.js";
 import { missingErrorResponseRule } from "./rules/missing-error-response.js";
 import { missingXmsIdentifiersRule } from "./rules/missing-x-ms-identifiers.js";
+import { modelAsResourceRule } from "./rules/model-as-resource.js";
 import { noEmptyModel } from "./rules/no-empty-model.js";
 import { noEmptyPostResponseRule } from "./rules/no-empty-post-response.js";
 import { noOverridePropsRule } from "./rules/no-override-props.js";
@@ -151,6 +152,7 @@ const rules = [
   requireErrorDecoratorRule,
   trackedResourceRequiredOperationsRule,
   resourceMissingListRule,
+  modelAsResourceRule,
 ];
 
 export const $linter = defineLinter({
@@ -163,7 +165,8 @@ export const $linter = defineLinter({
           rule !== useScopeForExtensionRoutingRule &&
             rule !== useStandardResourcePathRule &&
             rule !== trackedResourceRequiredOperationsRule &&
-            rule !== resourceMissingListRule,
+            rule !== resourceMissingListRule &&
+            rule !== modelAsResourceRule,
         ]),
       ),
     },
