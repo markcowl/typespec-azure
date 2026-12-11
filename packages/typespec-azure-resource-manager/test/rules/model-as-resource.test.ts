@@ -87,11 +87,14 @@ describe("model-as-resource", () => {
     await tester
       .expect(
         `${setup}
-        @get @route("${instance}") @armResourceAction(Widget)
+        @get @route("${instance}")
         op MyRead<R extends {}>(@path subscriptionId: string, @path resourceGroupName: string, @path widgetName: string): R;
-        interface Widgets { inspect is MyRead<Resource>; }`,
+        interface Widgets { /*target*/inspect is MyRead<Resource>; }`,
       )
-      .toEmitDiagnostics(diagnostic("get", "armResourceRead"));
+      .toEmitDiagnostics((x) => ({
+        ...diagnostic("get", "armResourceRead"),
+        pos: x.pos.target.pos,
+      }));
   });
 
   it("reports an action read returning an ARM resource with a path name parameter", async () => {
