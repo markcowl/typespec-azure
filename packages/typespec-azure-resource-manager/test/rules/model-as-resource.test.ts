@@ -70,6 +70,23 @@ describe("model-as-resource", () => {
       .toBeValid();
   });
 
+  it("reports an action read returning an ARM resource with a path name parameter", async () => {
+    await tester
+      .expect(
+        `${setup} @armResourceOperations interface Widgets { read is ArmResourceRead<Widget>; }
+        interface Actions { ${operation("get", `${instance}/parts/{partName}`, "Widget", "@armResourceAction(Widget)", "inspect")} }`,
+      )
+      .toEmitDiagnostics(diagnostic("get", "armResourceRead"));
+  });
+
+  it("does not treat an auto-routed action segment as a resource instance", async () => {
+    await tester
+      .expect(
+        `${setup} @armResourceOperations interface Actions { ${operation("get", instance, "Widget", "@armResourceAction(Widget)", "inspect")} }`,
+      )
+      .toBeValid();
+  });
+
   it("reports provider actions without a registered resource", async () => {
     await tester
       .expect(spec(operation("get", instance, "Resource", "@action")))

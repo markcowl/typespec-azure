@@ -34,10 +34,9 @@ model Widget is ProxyResource<{}> {
 
 ## ❌ Incorrect
 
-Overriding an action's HTTP verb does not register a resource read operation.
+Overriding an action's HTTP verb does not register a resource read operation. This interface uses an explicit route; `@armResourceOperations` would apply `@autoRoute` and append an action segment, producing an action path instead.
 
 ```typespec
-@armResourceOperations
 interface Widgets {
   @get
   @route("/subscriptions/{subscriptionId}/resourceGroups/{resourceGroupName}/providers/Microsoft.Contoso/widgets/{widgetName}")

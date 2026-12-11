@@ -13,6 +13,8 @@ import {
 import {
   createMetadataInfo,
   getHttpOperation,
+  isPathParam,
+  isVisible,
   Visibility,
   type HttpOperation,
   type HttpPayloadBody,
@@ -174,7 +176,10 @@ export const modelAsResourceRule = createRule({
         if (
           jsonName === name &&
           !isNeverType(property.type) &&
-          metadata.isPayloadProperty(property, Visibility.Read, isExplicit)
+          (metadata.isPayloadProperty(property, Visibility.Read, isExplicit) ||
+            // ARM resource names are `@path` properties excluded from the payload metadata,
+            // but they are still serialized in resource responses.
+            (isPathParam(program, property) && isVisible(program, property, Visibility.Read)))
         ) {
           return property;
         }
