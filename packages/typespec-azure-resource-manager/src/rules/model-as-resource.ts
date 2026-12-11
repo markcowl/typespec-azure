@@ -6,6 +6,8 @@ import {
   isNeverType,
   isTemplateDeclaration,
   paramMessage,
+  resolveEncodedName,
+  type Model,
   type ModelProperty,
   type Operation,
   type Type,
@@ -13,7 +15,6 @@ import {
 import {
   createMetadataInfo,
   getHttpOperation,
-  isPathParam,
   isVisible,
   Visibility,
   type HttpOperation,
@@ -27,7 +28,7 @@ import {
 } from "../operations.js";
 import { resolveArmResources } from "../resource.js";
 import { containsStatusCode } from "./http-response-utils.js";
-import { getSingleNonNullMember, walkJsonProperties } from "./model-utils.js";
+import { getSingleNonNullMember } from "./model-utils.js";
 import { isInternalTypeSpec } from "./utils.js";
 
 export const modelAsResourceRule = createRule({
@@ -172,17 +173,17 @@ export const modelAsResourceRule = createRule({
     ): ModelProperty | undefined {
       const model = type.kind === "Union" ? getSingleNonNullMember(type) : type;
       if (model?.kind !== "Model" || isArrayModelType(model)) return undefined;
-      for (const [jsonName, property] of walkJsonProperties(program, model)) {
-        if (
-          jsonName === name &&
-          !isNeverType(property.type) &&
-          (metadata.isPayloadProperty(property, Visibility.Read, isExplicit) ||
-            // ARM resource names are `@path` properties excluded from the payload metadata,
-            // but they are still serialized in resource responses.
-            (isPathParam(program, property) && isVisible(program, property, Visibility.Read)))
-        ) {
-          return property;
+      for (let current: Model | undefined = model; current; current = current.baseModel) {
+        const property = [...current.properties.values()].find(
+          (item) => resolveEncodedName(program, item, "application/json") === name,
+        );
+        if (property === undefined) continue;
+        if (isNeverType(property.type) || !isVisible(program, property, Visibility.Read)) {
+          return undefined;
         }
+        if (metadata.isPayloadProperty(property, Visibility.Read, isExplicit)) return property;
+        // A visible override removed only as inapplicable metadata, such as the `@path name`
+        // of a standard ARM resource, leaves the inherited serialized property in place.
       }
       return undefined;
     }

@@ -79,6 +79,29 @@ describe("model-as-resource", () => {
       .toEmitDiagnostics(diagnostic("get", "armResourceRead"));
   });
 
+  it("does not treat a path name excluded from the payload without a serialized base as a resource name", async () => {
+    await tester
+      .expect(
+        spec(
+          operation("get", `${instance}/parts/{partName}`, "PathOnly"),
+          `@TypeSpec.Http.Private.includeInapplicableMetadataInPayload(false)
+           model PathOnly { id?: string; type?: string; @visibility(Lifecycle.Read) @path name: string; }`,
+        ),
+      )
+      .toBeValid();
+  });
+
+  it("does not use an inherited name hidden by a non-read override", async () => {
+    await tester
+      .expect(
+        spec(
+          operation("get", instance, "Hidden"),
+          "model Hidden extends Resource { @visibility(Lifecycle.Create) name?: string; }",
+        ),
+      )
+      .toBeValid();
+  });
+
   it("does not treat an auto-routed action segment as a resource instance", async () => {
     await tester
       .expect(
