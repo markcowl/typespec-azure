@@ -70,6 +70,30 @@ describe("model-as-resource", () => {
       .toBeValid();
   });
 
+  it("does not report spec-local template instances of registered operations", async () => {
+    await tester
+      .expect(
+        `${setup}
+        op MyListBySub<R extends Azure.ResourceManager.Foundations.SimpleResource, N extends valueof string, E extends {} = ErrorResponse> is ArmListBySubscription<R, {}, ArmResponse<ResourceListResult<R>>, E>;
+        @armResourceOperations interface Widgets {
+          get is ArmResourceRead<Widget>;
+          listAll is MyListBySub<Widget, "Widget">;
+        }`,
+      )
+      .toBeValid();
+  });
+
+  it("reports a concrete operation using a spec-local template without a resource decorator", async () => {
+    await tester
+      .expect(
+        `${setup}
+        @get @route("${instance}") @armResourceAction(Widget)
+        op MyRead<R extends {}>(@path subscriptionId: string, @path resourceGroupName: string, @path widgetName: string): R;
+        interface Widgets { inspect is MyRead<Resource>; }`,
+      )
+      .toEmitDiagnostics(diagnostic("get", "armResourceRead"));
+  });
+
   it("reports an action read returning an ARM resource with a path name parameter", async () => {
     await tester
       .expect(

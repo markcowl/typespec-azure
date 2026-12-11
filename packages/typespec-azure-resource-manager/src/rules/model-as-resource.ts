@@ -4,7 +4,7 @@ import {
   getLocationContext,
   isArrayModelType,
   isNeverType,
-  isTemplateDeclaration,
+  isTemplateDeclarationOrInstance,
   paramMessage,
   resolveEncodedName,
   type Model,
@@ -48,8 +48,8 @@ export const modelAsResourceRule = createRule({
     return {
       operation(operation) {
         if (
-          !isTemplateDeclaration(operation) &&
-          !(operation.interface && isTemplateDeclaration(operation.interface)) &&
+          !isTemplateDeclarationOrInstance(operation) &&
+          !(operation.interface && isTemplateDeclarationOrInstance(operation.interface)) &&
           !isInternalTypeSpec(program, operation) &&
           getLocationContext(program, operation).type === "project" &&
           operation.namespace !== undefined &&
