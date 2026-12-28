@@ -1,507 +1,949 @@
-# Keeping AI skills current with new TypeSpec linter rules
+# Keeping AI authoring and review agents current with TypeSpec linter rules
 
-Status: proposal
+Status: proposal (revision 3)
+
+Evidence is pinned to [Azure/azure-rest-api-specs@`699b1ce`](https://github.com/Azure/azure-rest-api-specs/tree/699b1cecd72ba8c3fb61586603b1225b0abfcb20) and [Azure/typespec-azure@`b226c2e`](https://github.com/Azure/typespec-azure/tree/b226c2e682e94aff877628c2ac99251c9aa8a5c0), both taken on 2026-12-28. Corpus counts cover the 5,429 `.tsp` files under `specification/` at that specs commit, using the method in [section 2.4](#24-baselines).
 
 ## Summary
 
-We want new TypeSpec Azure linter rules to be adopted quickly and correctly by the AI skills that
-author and review specs in [azure-rest-api-specs](https://github.com/Azure/azure-rest-api-specs).
-The original proposal was to make "add instructions and evaluations for the authoring and review
-skills" a required step of creating each linter rule.
+The original proposal was: when a linter rule is created, add instructions and evaluations to the TypeSpec authoring skill and the ARM review skill so that agents can tell users how to fix violations. The goal is right, but it would not work as proposed, for two reasons:
 
-This document evaluates that proposal and recommends a different shape:
+- Most of what agents need to know about a rule is learned after the rule is created.
+- Instructions in a skill do not reach the agents at the moment a rule matters.
 
-- **Most of what we learn about a rule comes after the rule is created.** It comes from analyzing
-  the spec corpus and enabling the rule in azure-rest-api-specs. Today that knowledge is lost: it
-  ends up in suppression comments, PR threads, reports on personal branches, and one-off prompts.
-- **Rule docs must stay simple and human-readable.** They cannot hold every pattern we discover.
-- **Recommendation: three layers of rule documentation, each serving as both knowledge and tests.**
-  1. The existing **human rule doc**, kept simple.
-  2. A detailed **AI rule guide** next to it in typespec-azure, versioned and shipped with the rule.
-  3. A **specs-repo overlay** in azure-rest-api-specs that records what corpus analysis and
-     enablement teach us. Learnings that apply to all specs are promoted into the AI rule guide.
+Key findings:
 
-  Every example and expectation in every layer becomes an executable test: deterministic compiler
-  checks, plus evaluations of the review and authoring agents. Skills look up the layers on demand.
-  CI blocks a rule's enablement until its guidance and evaluations exist and pass.
+- **The agents in scope have no knowledge of the new rules.** azure-rest-api-specs adds 28 rules to the upstream `resource-manager` ruleset. None of the 28 appears anywhere in the authoring skill, the review skill, the ARM reviewer and critic agents, the TypeSpec instruction files, or their evaluations.
+- **Most rule knowledge comes from corpus analysis and enablement.** [Appendix A](#appendix-a-knowledge-lost-from-the-nine-december-enablements) lists 24 cited facts from the nine rules enabled in December. None of them reached an agent; only 3 are fully stated in the rule docs.
+- **The review agents cannot query the central knowledge service.** The ARM reviewer and critic have no Azure SDK MCP tools. They read instruction files from their local checkout, and other references only when a loaded file points to them. So knowledge must be committed in azure-rest-api-specs, with a pointer from a file these agents already load.
+- **No workflow in the repository runs these agents' evaluations, and each case runs once.** Nothing today can show that an agent applies knowledge rather than repeating it.
 
-## Where rule knowledge comes from
+Recommendation:
 
-| Source                           | What it knows                                                          | Captured today?                                    |
-| -------------------------------- | ---------------------------------------------------------------------- | -------------------------------------------------- |
-| Rule doc (typespec-azure)        | What the rule checks, why, one incorrect and one correct example       | Yes, but not indexed for retrieval (see evidence)  |
-| Corpus analysis (all specs)      | Real-world violation patterns, frequency, candidate fixes              | Only on personal branches and published reports    |
-| Rule enablement (specs repo)     | Which patterns are fixable, which need back-compat suppressions, traps | Mostly lost                                        |
-| Ad hoc prompts and skills        | How to analyze and remediate a specific rule                           | Personal shared branch, not used by product skills |
-| New-API reviews after enablement | Fix mistakes that authors and agents actually make                     | Lost in PR threads                                 |
+1. **Keep the rule's knowledge in three documents per rule, each with its own owner, contents and lifetime** ([section 6.1](#61-the-documents)):
+   - **Human rule doc** (typespec-azure, unchanged).
+   - **Agent guide** (typespec-azure, written with the rule): library-wide patterns, fixes, wrong fixes, and expectations of agents.
+   - **Spec playbook** (azure-rest-api-specs, written during corpus analysis and enablement): this repository's policy, patterns observed in the specs with counts, known false positives, real-spec test fixtures, and evidence. This is what the previous draft called the "overlay".
+2. **Generate one rule card per enabled rule** in azure-rest-api-specs from the guide and the playbook. The card is the only file agents read. Named edits to the authoring skill, the reviewer agent, the critic and the TypeSpec review instructions make agents load the right card when a rule matters ([section 6.3](#63-how-each-agent-loads-the-card)).
+3. **Turn every pattern into tests** ([section 6.4](#64-evaluation-proving-agents-apply-the-knowledge)):
+   - Each tagged example compiles in a deterministic check.
+   - Each expectation is graded in authoring and reviewer evaluations.
+   - Evaluations run repeatedly, in three variants (no card, guide only, full card) with everything else held constant, and include held-out cases taken from real specs.
+4. **Enforce at three points** ([section 6.6](#66-enforcement)):
+   - at rule creation in typespec-azure;
+   - at enablement in azure-rest-api-specs;
+   - on every spec PR, through the existing `TypeSpec Suppressions` check.
+5. **Track metrics against measured baselines** for spec correctness, knowledge coverage, agent effectiveness and agent efficiency ([section 7](#7-metrics)).
+6. **Pilot with two rules,** `missing-error-response` and `list-response-envelope`, and prove one complete evaluation per agent before making any gate blocking ([section 8](#8-rollout)).
 
-The rule doc is the smallest of these sources. The other four produce most of the knowledge that
-authoring and review agents need, and none of them reaches the skills today.
+## Contents
 
-## Evidence
+1. [Scope and terms](#1-scope-and-terms)
+2. [Findings](#2-findings)
+3. [Evaluation of the original proposal](#3-evaluation-of-the-original-proposal)
+4. [Alternatives](#4-alternatives)
+5. [Recommendation](#5-recommendation)
+6. [Design](#6-design)
+7. [Metrics](#7-metrics)
+8. [Rollout](#8-rollout)
+9. [Decisions needed](#9-decisions-needed)
+10. [Rigor](#10-rigor)
+11. [Appendix A: knowledge lost from the nine December enablements](#appendix-a-knowledge-lost-from-the-nine-december-enablements)
+12. [Appendix B: requirements traceability](#appendix-b-requirements-traceability)
 
-### Rule docs are simple, unshipped, and do not reach skill retrieval
+## 1. Scope and terms
 
-- The [`create-linter-rule` skill](https://github.com/Azure/typespec-azure/blob/main/.github/skills/create-linter-rule/SKILL.md)
-  requires one incorrect and one correct example per rule doc, for example
-  [`no-nullable.md`](https://github.com/Azure/typespec-azure/blob/main/packages/typespec-azure-core/src/rules/no-nullable.md).
-- Rule docs are not shipped with the npm packages. Only `lib` and `dist` are included: see the
-  `files` field in the
-  [resource-manager `package.json`](https://github.com/Azure/typespec-azure/blob/main/packages/typespec-azure-resource-manager/package.json)
-  and the [core `package.json`](https://github.com/Azure/typespec-azure/blob/main/packages/typespec-azure-core/package.json).
-  A specs-repo tool therefore cannot read the docs that match its pinned package version.
-- Per-rule website pages are generated at build time and not committed
-  ([`.gitignore`](https://github.com/Azure/typespec-azure/blob/main/.gitignore)). The
-  `azsdk_typespec_retrieve_knowledge` sync
-  ([knowledge-config.json](https://github.com/Azure/azure-sdk-tools/blob/main/tools/sdk-ai-bots/azure-sdk-qa-bot-knowledge-sync/config/knowledge-config.json))
-  indexes `website/src/content/docs/docs` and `packages/typespec-azure-resource-manager/lib`. It
-  does not index `packages/*/src/rules/*.md`.
-- The authoring skill's
-  [reference catalog](https://github.com/Azure/azure-rest-api-specs/blob/main/.github/skills/azure-typespec-author/references/reference-document-links.md)
-  links only one rule doc (`no-openapi`).
+Agents and skills in scope:
 
-### Enablement learnings are lost
+| Name                | Definition                                                                                                                                                                                                                             |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Authoring skill     | [`azure-typespec-author`](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/.github/skills/azure-typespec-author/SKILL.md). Its description says it "MUST BE USED for all .tsp changes". |
+| Review skill        | [`azure-api-review`](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/.github/skills/azure-api-review/SKILL.md): shared review rules and references.                                    |
+| ARM reviewer        | [`arm-api-reviewer.agent.md`](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/.github/agents/arm-api-reviewer.agent.md): reviews ARM PRs. Its `target: vscode` setting covers VS Code and Copilot app sessions. |
+| ARM critic          | [`arm-api-review-critic.agent.md`](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/.github/agents/arm-api-review-critic.agent.md): a subagent that verifies the reviewer's findings.  |
+| Enablement skill    | [`typespec-linter-rule-enablement`](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/.github/skills/typespec-linter-rule-enablement/SKILL.md): where rule knowledge is produced.        |
+| Rule-creation skill | [`create-linter-rule`](https://github.com/Azure/typespec-azure/blob/b226c2e682e94aff877628c2ac99251c9aa8a5c0/.github/skills/create-linter-rule/SKILL.md) in typespec-azure.                                                         |
 
-Nine recently merged enablement PRs added at least 2,324 `#suppress` directives and changed no
-skill, instruction or agent file:
+Terms:
 
-| PR                                                                 | Rule                              | Suppressions added |
-| ------------------------------------------------------------------ | --------------------------------- | -----------------: |
-| [#49034](https://github.com/Azure/azure-rest-api-specs/pull/49034) | `no-unsafe-patch-body-properties` |               1016 |
-| [#48837](https://github.com/Azure/azure-rest-api-specs/pull/48837) | `list-response-envelope`          |                502 |
-| [#49031](https://github.com/Azure/azure-rest-api-specs/pull/49031) | `missing-error-response`          |                486 |
-| [#49030](https://github.com/Azure/azure-rest-api-specs/pull/49030) | `use-standard-resource-path`      |                144 |
-| [#49028](https://github.com/Azure/azure-rest-api-specs/pull/49028) | `resource-envelope-schema`        |                 93 |
-| [#49029](https://github.com/Azure/azure-rest-api-specs/pull/49029) | `no-localized-doc-links`          |                 52 |
-| [#48833](https://github.com/Azure/azure-rest-api-specs/pull/48833) | `require-error-decorator`         |                 23 |
-| [#49026](https://github.com/Azure/azure-rest-api-specs/pull/49026) | `no-get-lro`                      |                  4 |
-| [#49027](https://github.com/Azure/azure-rest-api-specs/pull/49027) | `private-link-resource-schema`    |                  4 |
+- **Pattern:** a recognizable way a rule is violated, with a stable id such as `MER-STATUS-ONLY`. Patterns are the unit of knowledge, testing and measurement.
+- **Expectation:** a numbered `MUST` or `MUST NOT` statement about agent behavior, for example `MER-E1`. Each expectation is graded by at least one evaluation.
+- **Back-compat suppression:** a `#suppress` directive whose reason starts with `Back compat:`. This prefix is the convention set in the enablement skill ([SKILL.md#L53](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/.github/skills/typespec-linter-rule-enablement/SKILL.md#L53)).
+- **The 28 rules:** the rules that [`eng/typespec-rulesets/index.ts`](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/eng/typespec-rulesets/index.ts) adds on top of the upstream `resource-manager` ruleset. The effective ruleset is larger, because it also includes every rule the upstream ruleset enables.
 
-Counts are added `#suppress` lines in each PR diff. PRs that touch 100 or more files may be
-undercounted.
+## 2. Findings
 
-- **Suppression reasons are boilerplate.** Each rule uses one reason string for every violation, so
-  the pattern behind each violation is not recorded. Examples:
-  - [#49030](https://github.com/Azure/azure-rest-api-specs/pull/49030): all 144 use
-    "Back compat: Published ARM operation path predates standard resource path rules."
-  - [#49028](https://github.com/Azure/azure-rest-api-specs/pull/49028): all 93 use
-    "Back compat: Published Microsoft.Network resource schema defines 'id' as mutable."
-  - [#48833](https://github.com/Azure/azure-rest-api-specs/pull/48833): all 23 use
-    "Back compat: Published error response model is not marked with @error."
-- **The detailed analysis lives on personal branches.** PRs link "migration reports" in personal
-  repositories. For example, the
-  [missing-error-response report](https://github.com/MaryGao/typespec-azure-paging/blob/migration-evidence/default-response-6015-6017/migration-evidence/default-response-6015-6017/migration.md)
-  linked from [#49031](https://github.com/Azure/azure-rest-api-specs/pull/49031) finds that 308 of
-  486 native findings come from non-service SDK customization declarations. It also records that a
-  status-specific or ranged `@error` response is not a fallback. Neither fact appears in the rule doc
-  or any skill.
-- **PR threads are not a usable record.** Conversation on
-  [#49031](https://github.com/Azure/azure-rest-api-specs/pull/49031) is dominated by bot output
-  (merge status, APIView, SDK breaking-change analysis), so human learnings are hard to find.
-- **The enablement skill does not ask for learnings.** Its
-  [report step](https://github.com/Azure/azure-rest-api-specs/blob/main/.github/skills/typespec-linter-rule-enablement/SKILL.md)
-  asks for a PR link, policy changes, a suppression breakdown, validation evidence and blockers. It
-  does not ask for patterns, fixes, traps or skill updates.
-- **The skills' rule knowledge is stale.** The review skill's
-  [`linter-rule-coverage.md`](https://github.com/Azure/azure-rest-api-specs/blob/main/.github/skills/azure-api-review/references/linter-rule-coverage.md)
-  records "Upstream alignment: 2026-08-15". It was last changed on 2026-10-02, before any of the
-  enablement PRs above. The hand-written trap entries in
-  [`typespec-review.instructions.md`](https://github.com/Azure/azure-rest-api-specs/blob/main/.github/instructions/typespec-review.instructions.md)
-  were last changed on 2026-09-14.
+### 2.1 How each agent gets knowledge today
 
-### Corpus analysis knowledge is lost
+| Agent           | How it gets knowledge                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Authoring skill | **Always loaded:** `SKILL.md` (12,950 bytes), plus instruction files whose `applyTo` matches `specification/**/*.tsp` ([example](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/.github/instructions/typespec-review.instructions.md#L2)). **At intake:** it chooses one knowledge route for the whole request: web search over a link catalog, or `azsdk_typespec_retrieve_knowledge` for topics the catalog does not cover ([intake.md#L19-L40](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/.github/skills/azure-typespec-author/references/intake.md#L19-L40)). |
+| ARM reviewer    | **Always loaded:** the agent file (213,803 bytes). **Loaded by changed-file type:** instruction files are read from the **local workspace**; `.tsp` changes load `typespec-review` and `typespec-project`. **On pointer only:** review-skill references are read only when a loaded file points to them ([L710-L733](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/.github/agents/arm-api-reviewer.agent.md#L710-L733)). **PR files:** fetched pinned to the PR head commit for the session ([L651-L669](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/.github/agents/arm-api-reviewer.agent.md#L651-L669)). **Tools:** a terminal, `web/fetch`, and GitHub tools; no Azure SDK MCP tools ([L26-L45](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/.github/agents/arm-api-reviewer.agent.md#L26-L45)). |
+| ARM critic      | **Rule check:** for each finding, it re-reads the cited instruction or shared-skill file and records a verbatim quote of the rule with its line range; if the rule cannot be found or does not support the finding, the finding fails ([L497-L506](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/.github/agents/arm-api-review-critic.agent.md#L497-L506)). **Tools:** read-only; no Azure SDK MCP tools. |
 
-- Repository-wide analysis tools live on a personal shared branch,
-  [`markcowl/azure-rest-api-specs:reusable-arm-tools`](https://github.com/markcowl/azure-rest-api-specs/tree/reusable-arm-tools),
-  which is 41 commits ahead of `main`. It includes:
-  - [`typespec-arm-resource-data`](https://github.com/markcowl/azure-rest-api-specs/tree/reusable-arm-tools/eng/tools/typespec-arm-resource-data):
-    compiles all resource-manager projects and correlates rule diagnostics with resolved resources
-    and operations.
-  - [`typespec-bicep-parity`](https://github.com/markcowl/azure-rest-api-specs/tree/reusable-arm-tools/eng/tools/typespec-bicep-parity),
-    including rule correlation and worklists.
-  - Rule-specific report skills such as
-    [`use-operation-decorator-report`](https://github.com/markcowl/azure-rest-api-specs/blob/reusable-arm-tools/.github/skills/use-operation-decorator-report/SKILL.md).
-    These include fix prototyping
-    ([`operation-fix-prototypes.mjs`](https://github.com/markcowl/azure-rest-api-specs/blob/reusable-arm-tools/.github/skills/use-operation-decorator-report/scripts/operation-fix-prototypes.mjs))
-    and caveats such as "Changing an HTTP verb is a contract decision, not an automatic fix".
-  - A parameterized
-    [linter rule report prompt](https://github.com/markcowl/azure-rest-api-specs/blob/reusable-arm-tools/.github/prompts/generate-arm-linter-rule-report.prompt.md).
-    It says a rule-specific report skill "supplies the pinned message contract and remediation
-    caveats", which is the knowledge authoring agents need.
-- The branch
-  [intentionally excludes generated reports](https://github.com/markcowl/azure-rest-api-specs/blob/reusable-arm-tools/documentation/typespec-arm-resource-data/reusable-tools.md).
-  Reports are published on other branches, such as
-  [`arm-resource-data-all-specs` Report_20261106](https://github.com/markcowl/azure-rest-api-specs/blob/arm-resource-data-all-specs/documentation/typespec-arm-resource-data/Report_20261106/README.md).
-  Nothing connects those findings to the product skills.
+These gaps decide the design:
 
-### The suppressions themselves can mislead agents
+- **G1. The authoring skill gives no guidance on resolving linter warnings.**
+  - The validation MCP tool checks "errors/warnings" when it is available. But the skill says only "On validation errors → fix", and the local compile step says only "Fix compile errors if any" ([validation.md#L20-L35](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/.github/skills/azure-typespec-author/references/validation.md#L20-L35)).
+  - The skill chooses its knowledge route during intake, before any edit ([intake.md#L37](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/.github/skills/azure-typespec-author/references/intake.md#L37)). A warning that appears later cannot trigger a lookup.
+  - CI compiles with `warnAsError: true` ([typespec-compiler.ts#L67](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/eng/tools/typespec-validation/src/typespec-compiler.ts#L67)). Any warning left unresolved fails the PR.
+- **G2. The knowledge service cannot reach the review agents.** Indexing rule docs for `azsdk_typespec_retrieve_knowledge` helps only the authoring skill, and only when it takes the "uncovered topic" route.
+- **G3. The reviewer has no TypeSpec linter-rule knowledge to cite.**
+  - Its linter map, [`linter-rule-coverage.md`](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/.github/skills/azure-api-review/references/linter-rule-coverage.md), lists only LintDiff (Swagger) rule ids. It was last aligned on 2026-08-15 ([L2](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/.github/skills/azure-api-review/references/linter-rule-coverage.md#L2)).
+  - The reviewer's hand-maintained table of anti-patterns for frequent lint rules covers only Swagger suppressions removed from `readme.md` ([L925-L937](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/.github/agents/arm-api-reviewer.agent.md#L925-L937)).
+  - The critic fails any finding whose rule text it cannot quote from an accepted source, so findings about TypeSpec rules have nothing to cite.
+- **G4. TypeSpec suppressions silently carry into new API versions.**
+  - The review criteria cover `readme.md` and `suppressions.yaml` suppressions ([suppression-review-criteria.md](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/.github/skills/azure-api-review/references/suppression-review-criteria.md)). Those are scoped to one API-version tag.
+  - A TypeSpec `#suppress` sits on a declaration that every API version containing it shares. When a version is added, existing suppressions cover it without anyone re-justifying them.
+  - 1,639 files in 179 services carry back-compat suppressions.
+- **G5. Agents cannot read the rule doc for the installed version.**
+  - Each rule points to its doc through the compiler's `docs` field (`fileRef.fromPackageRoot("src/rules/<rule>.md")`, added in [microsoft/typespec#11221](https://github.com/microsoft/typespec/pull/11221)).
+  - The packages do not publish those files ([package.json#L54-L59](https://github.com/Azure/typespec-azure/blob/b226c2e682e94aff877628c2ac99251c9aa8a5c0/packages/typespec-azure-resource-manager/package.json#L54-L59)).
+  - The diagnostic URL points to the website, which documents the latest release, not the version installed in the specs repo.
+- **G6. An existing CI check already provides the right hook.**
+  - The `TypeSpec Suppressions` check diffs `#suppress` directives between base and head and annotates the PR ([README](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/eng/tools/typespec-suppressions/README.md)).
+  - It loads rule metadata from the installed packages' `$linter.rules` ([rule-metadata.ts#L57-L66](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/eng/tools/typespec-suppressions/src/rule-metadata.ts#L57-L66)).
+  - Only 2 of the 28 rules (`no-get-lro` and `private-link-resource-schema`) are on its list of rules whose suppressions need approval ([check-rules.json](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/eng/tools/typespec-suppressions/check-rules.json)).
 
-The authoring agent reads nearby `.tsp` files as examples. More than 2,300 new `Back compat:`
-suppressions are now in the corpus, and none of the skills explain that they apply only to published
-contracts. An agent adding a new resource or API version next to them could copy a suppression
-instead of fixing the violation.
+### 2.2 How these agents are evaluated today
 
-The only authoring evaluation that involves linter warnings,
-[005001](https://github.com/Azure/azure-rest-api-specs/blob/main/.github/skills/azure-typespec-author/evaluate/evals/005001.eval.yaml),
-tests suppressing them, not fixing them.
+| Suite and status                                                                                                                                                                                                                                                                                                                                         | Coverage of linter rules                                                                                                                       |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Authoring](https://github.com/Azure/azure-rest-api-specs/tree/699b1cecd72ba8c3fb61586603b1225b0abfcb20/.github/skills/azure-typespec-author/evaluate): 75 eval files; 1 run per case ([005001#L11](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/.github/skills/azure-typespec-author/evaluate/evals/005001.eval.yaml#L11)); not run by any workflow in the repository. | One case, [005001](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/.github/skills/azure-typespec-author/evaluate/evals/005001.eval.yaml), which tests *adding* suppressions. |
+| [Review skill](https://github.com/Azure/azure-rest-api-specs/tree/699b1cecd72ba8c3fb61586603b1225b0abfcb20/.github/skills/azure-api-review/evals): 2 eval files; tagged `ci-gate`, but not run by any workflow in the repository.                                                                                                                       | None.                                                                                                                                          |
+| [ARM reviewer](https://github.com/Azure/azure-rest-api-specs/tree/699b1cecd72ba8c3fb61586603b1225b0abfcb20/.github/skills/evals/arm-api-reviewer): 94 test prompts in 18 files; "runs locally only" ([README#L126](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/.github/skills/evals/arm-api-reviewer/README.md#L126)). | Generic `#suppress` quality; no TypeSpec rule ids.                                                                                             |
 
-### Release cadence limits how fast upstream docs reach specs
+What already exists to build on:
 
-typespec-azure ships a minor version roughly monthly, with patch releases in between. For example,
-`@azure-tools/typespec-azure-resource-manager@0.75.1` was released on 2026-12-17
-([releases](https://github.com/Azure/typespec-azure/releases)). Knowledge that lives only in
-typespec-azure reaches spec authors weeks after it is written. Enablement PRs, however, need their
-guidance in the same merge.
+- **Vally graders.** Deterministic: `run-command`, `file-matches`, `output-matches`, `output-not-matches`, `tool-calls` and `skill-invocation`. Model-judged: `prompt` rubrics.
+- **Fixture projects.** Authoring fixtures copy a TypeSpec project into the workspace and link a prebuilt `node_modules`.
+- **A with/without-skill comparison.** Case 005001 already compares runs where the skill triggers on its own, is invoked explicitly, or is absent.
 
-### Precedent for a maintained knowledge base
+What is missing:
 
-typespec-azure already runs an agentic pipeline that maintains per-package knowledge bases as a side
-effect of other work:
-[`eng/scripts/doc-updater`](https://github.com/Azure/typespec-azure/tree/main/eng/scripts/doc-updater).
-Its [knowledge README](https://github.com/Azure/typespec-azure/blob/main/eng/scripts/doc-updater/knowledge/README.md)
-describes knowledge files that are "built and updated as a byproduct" of each session, with metadata
-tracking the last analyzed commit. The approach below applies the same idea to linter rules.
+- Repeated runs.
+- Cost and efficiency metrics.
+- Result history.
+- Held-out cases.
+- A comparison isolating the effect of specific knowledge.
+- A working evaluation step in the authoring skill's [doc-refinement loop](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/.github/skills/azure-typespec-author/agentic-doc-refinement/README.md#L13). That step is blocked until cross-repository benchmark support exists.
 
-## Evaluation of the original proposal
+### 2.3 What knowledge is lost: specific examples
 
-The proposal is to add skill instructions and evaluations when each rule is created.
+The rules enabled on 2026-12-18 and 2026-12-19 produced at least 24 facts that agents need. All 24 are in [Appendix A](#appendix-a-knowledge-lost-from-the-nine-december-enablements).
+
+- 17 are absent from every skill, agent and instruction file; the other 7 appear there only as a generic principle.
+- Only 3 are fully stated in the rule docs.
+
+The "Likely agent mistake" column describes what an agent would plausibly do without the knowledge. No one has measured these rates; the evaluations in section 6.4 would measure them.
+
+| Lost knowledge (rule, fact, source)                                                                                                                                                                                                                                                                                                                                                                                                                                         | Likely agent mistake                                                                                                                                                      |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **`missing-error-response`:** 308 of the 486 suppressions are in SDK-customization files (`client.tsp` or `back-compatible.tsp`; a file-kind proxy). 306 of those use a reason, "Published ARM operation omits a default error response", that does not describe a published REST operation. ([report L44](https://github.com/MaryGao/typespec-azure-paging/blob/migration-evidence/default-response-6015-6017/migration-evidence/default-response-6015-6017/migration.md?plain=1#L44), [#49031](https://github.com/Azure/azure-rest-api-specs/pull/49031/files)) | The author agent adds `ErrorResponse` to an SDK override, or copies the misleading reason; the reviewer accepts it.                                                        |
+| **`missing-error-response`:** a status-specific or ranged `@error` response is not the generic fallback the rule requires. ([report L29](https://github.com/MaryGao/typespec-azure-paging/blob/migration-evidence/default-response-6015-6017/migration-evidence/default-response-6015-6017/migration.md?plain=1#L29))                                                                                                                                                       | The author agent adds an `@error` model with `@statusCode _: 500` and considers the rule satisfied.                                                                       |
+| **`missing-error-response`:** the Spectral check `MissingDefaultResponse` never fired because its selector was broken. The coverage map lists only the related R4010 `RequiredDefaultResponse`, as "✅ Covered". ([report L42](https://github.com/MaryGao/typespec-azure-paging/blob/migration-evidence/default-response-6015-6017/migration-evidence/default-response-6015-6017/migration.md?plain=1#L42), [coverage L228](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/.github/skills/azure-api-review/references/linter-rule-coverage.md#L228)) | The reviewer assumes earlier versions passed this check and classifies inherited debt as a new regression.                                                                |
+| **`list-response-envelope`:** a suppression on a shared list model silences all current and future operations that use it. Suppress per operation instead. ([comment](https://github.com/Azure/azure-rest-api-specs/pull/48837#discussion_r4971963179))                                                                                                                                                                                                                | The author agent suppresses on the model, and future list operations are silently exempt.                                                                                |
+| **`list-response-envelope`:** Compute `InstanceView` GETs return status, not lists, so the rule flags them falsely. ([report L78-82](https://github.com/MaryGao/typespec-azure-paging/blob/migration-evidence/list-response-envelope-5940/migration-evidence/tasks/list-response-envelope-5940/migration.md?plain=1#L78-L82)) | The author agent adds `@list` and a `value` envelope, which is a breaking wire change; the reviewer asks for the same change.                                             |
+| **`no-unsafe-patch-body-properties`:** 1,006 of the 1,016 suppressions sit on legacy PATCH models, and those models are shared by every API version. ([#49034](https://github.com/Azure/azure-rest-api-specs/pull/49034/files)) | New non-patchable properties added in a new version are covered by an existing suppression (G4).                                                                          |
+| **`require-error-decorator`:** the reviewer bot blocked the 23 generic reasons and asked each to name the preserved status and model. The PR merged with the reasons unchanged and the `ARMChangesRequested` label still applied. ([comment](https://github.com/Azure/azure-rest-api-specs/pull/48833#discussion_r4956935423)) | The bot and humans apply different standards, and the author agent keeps writing reasons the reviewer blocks.                                                             |
+| **`resource-envelope-schema`:** Microsoft.Network publishes a mutable `id` (93 suppressions). The pre-enablement sample excluded Network. ([comment](https://github.com/Azure/azure-rest-api-specs/pull/49028#discussion_r4956939377)) | The author agent copies the pattern into a new Network resource, or changes it in a published version (a breaking change).                                                |
+| **`no-localized-doc-links`:** the rule matches only `docs.microsoft.com/xx-xx/azure/`, so `learn.microsoft.com/en-us` links pass ([rule L12](https://github.com/Azure/typespec-azure/blob/b226c2e682e94aff877628c2ac99251c9aa8a5c0/packages/typespec-azure-core/src/rules/no-localized-doc-links.ts#L12)). The ARM review instructions themselves contain such a link ([L271](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/.github/instructions/arm-api-review.instructions.md#L271)). | Agents write localized `learn.microsoft.com` links, and the reviewer treats a clean lint result as locale-clean.                                                           |
+| **`no-localized-doc-links`:** PR #49029 suppressed 51 documentation-only fixes "to avoid emitted OpenAPI diffs". The rule doc allows suppression only when the linked content exists in one locale only. ([#49029](https://github.com/Azure/azure-rest-api-specs/pull/49029/files)) | Policy conflict: a reviewer following the rule doc would flag all 51 suppressions. Whether a documentation-only OpenAPI diff is acceptable is written down nowhere.        |
+| **`use-standard-resource-path`:** paths the rule cannot match to a resource, and `@action` operations, are not checked. A 56-project sample found 0 violations; enablement then needed 144 suppressions in 30 projects. ([report L36](https://github.com/Azure/typespec-azure/blob/migration-evidence/resource-path-validation/migration-evidence/tasks/resource-path-validation/migration.md?plain=1#L36)) | The reviewer treats "no diagnostic" as "the path is standard".                                                                                                           |
+| **All rules:** corpus reports skip projects that contain only client customizations, yet 312 of the 2,324 December suppressions are in `client.tsp` or `back-compatible.tsp`. ([Report_20261106 L21-29](https://github.com/markcowl/azure-rest-api-specs/blob/59e16c42bb15e830d4c7cffc126a2ef2beae0b81/documentation/typespec-arm-resource-data/Report_20261106/README.md?plain=1#L21-L29)) | Reports undercount the impact of a rule, and agents apply REST-contract reasoning to SDK-only code.                                                                       |
+
+Where this knowledge lives today:
+
+- **Ten migration reports on personal forks,** for example the [missing-error-response report](https://github.com/MaryGao/typespec-azure-paging/blob/migration-evidence/default-response-6015-6017/migration-evidence/default-response-6015-6017/migration.md).
+- **Bot review comments** on four PRs.
+- **Suppression reasons that are boilerplate,** for example 1,006 identical reasons for one rule.
+- **The shared tools branch** [`markcowl/azure-rest-api-specs:reusable-arm-tools`](https://github.com/markcowl/azure-rest-api-specs/tree/reusable-arm-tools). It holds the corpus tools, the [linter rule report prompt](https://github.com/markcowl/azure-rest-api-specs/blob/reusable-arm-tools/.github/prompts/generate-arm-linter-rule-report.prompt.md), and rule-specific skills with remediation caveats, such as [`use-operation-decorator-report`](https://github.com/markcowl/azure-rest-api-specs/blob/reusable-arm-tools/.github/skills/use-operation-decorator-report/SKILL.md).
+
+None of these sources is read by any agent in scope.
+
+### 2.4 Baselines
+
+| Measure                                                                                    | Value                                     |
+| ------------------------------------------------------------------------------------------ | ----------------------------------------- |
+| `#suppress` directives in the corpus                                                       | 68,233                                    |
+| Suppressions of the 28 rules                                                               | 10,065 (10,043 start with `Back compat:`) |
+| All suppressions whose reason starts with `Back compat:`                                   | 10,054, in 1,639 files and 179 services   |
+| Suppressions with a reason under 10 characters                                             | 1,180                                     |
+| Rules among the 28 mentioned in any in-scope skill, agent, instruction or evaluation file  | 0                                         |
+| Rules among the 28 whose suppressions need approval (`check-rules.json`)                   | 2                                         |
+| Evaluation suites for these agents run by a workflow in the repository                     | 0 of 3                                    |
+
+How these were measured:
+
+- **Suppressions:** lines matching `^\s*#suppress\s+"<rule>"\s+"<reason>"` in `specification/**/*.tsp`.
+- **Back-compat count:** the exact, case-sensitive prefix `Back compat:`.
+- **Services:** the first folder under `specification/`.
+- **Rule mentions:** an exact search for each rule name in `.github/skills/{azure-api-review,azure-typespec-author}`, `.github/agents`, `.github/instructions` and `.github/skills/evals`. As a check that the search works, it does find `missing-x-ms-identifiers` in two instruction files.
+
+The pilot will publish the counting script with the metrics job (section 7.5).
+
+## 3. Evaluation of the original proposal
+
+The proposal: when each linter rule is created, add instructions and evaluations to the authoring and review skills that advise how to fix violations.
 
 What it gets right:
 
-- Skill knowledge becomes part of the definition of done for a rule.
-- Evaluations target the real failure: agents choosing the wrong fix or suppressing instead of
-  fixing.
+- **It makes AI readiness part of shipping a rule.** Today neither the rule-creation skill nor the enablement skill mentions agents or evaluations.
+- **It asks for evaluations, not just text.** Section 2.2 shows that text without evaluations has no feedback loop.
 
 Problems:
 
-1. **It happens too early.** When a rule is created, we usually know only the doc example. The
-   patterns, traps and back-compat cases are discovered later, during corpus analysis and enablement
-   (see the missing-error-response report above).
-2. **The rule and the skills are in different repositories.** A rule PR in typespec-azure cannot
-   update skills in azure-rest-api-specs in the same merge. Specs-repo evaluations run against the
-   pinned package version, so a rule that has not shipped cannot be evaluated there.
-3. **Hand-written copies drift.** The coverage map and review instructions are already out of date
-   (see evidence).
-4. **Inline per-rule text bloats instructions.** The ARM package alone has 83 rule files. Adding
-   per-rule text to always-loaded `SKILL.md` files slows every task. On-demand lookup scales;
-   inlining does not.
-5. **It still loses enablement and corpus knowledge.** Even if done perfectly at creation time,
-   nothing captures what is learned later.
+1. **It comes before most of the knowledge exists.**
+   - Of the 24 facts in Appendix A, 21 are not fully stated in the rule docs. Their sources are migration reports, enablement diffs and PR comments, all produced after the rule existed.
+   - Two rules found 0 violations in a 56-project sample, then needed 144 and 93 suppressions when enabled.
+2. **The rule and the agents live in different repositories.**
+   - A typespec-azure PR cannot change azure-rest-api-specs skills in the same merge.
+   - Evaluations in the specs repo run against the pinned package version, so they cannot test a rule that has not shipped.
+   - typespec-azure ships roughly monthly ([releases](https://github.com/Azure/typespec-azure/releases)).
+3. **Hand-written per-rule text drifts and does not scale.**
+   - The coverage map has not been aligned since 2026-08-15 and contains none of the 28 rules.
+   - The reviewer agent file is already above the 30,000-character limit for custom agents on GitHub.com ([L1-L8](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/.github/agents/arm-api-reviewer.agent.md#L1-L8)). Adding per-rule text for about 100 rules to always-loaded files is not viable.
+4. **Instructions are not read at the right moment.** The authoring skill picks its knowledge before it edits (G1). The reviewer reads only files it is pointed to (section 2.1).
+5. **The proposed evaluations would never run.** No workflow runs them, and each case runs only once.
 
-## Alternatives
+Conclusion: keep the goal, and keep evaluations as part of the definition of done. Change when the knowledge is written, where it lives, how agents load it, and how its use is tested.
 
-### How rule documentation is organized
+## 4. Alternatives
 
-**D1. One human-readable doc per rule, plus a short Fix section.**
+### 4.1 Where rule knowledge is written
 
-- Pros: smallest change; the diagnostic URL already points to it.
-- Cons: too simple for agents; no room for patterns, wrong fixes or back-compat rules.
+**A. Hand-written skill instructions at rule creation (the original proposal).**
 
-**D2. One doc per rule with extra AI-only sections hidden from the website.**
+- Pros: one place to look; written by the rule author.
+- Cons: too early, because 21 of 24 facts came from later sources; lives in a different repository from the rule; drifts; bloats context that is always loaded.
 
-- Pros: one file to maintain.
-- Cons: mixes audiences, makes the human doc harder to review, and still lives only in
-  typespec-azure, so enablement learnings require a cross-repo PR and a release.
+**B. Expand the human rule doc.**
 
-**D3. Two docs per rule, both in typespec-azure: the human doc and an AI rule guide.**
+- Pros: already linked from every diagnostic; versioned with the rule.
+- Cons:
+  - Agent procedures and wrong-fix catalogs make a human doc worse.
+  - Facts specific to these specs, such as Network's mutable `id`, do not belong in a library doc.
+  - Updates wait for a typespec-azure release.
 
-- Pros: the rule author writes the AI guide at creation time. It is versioned with the rule
-  implementation, and if shipped in the package, specs-repo tools read version-matched guidance from
-  `node_modules`, which solves the timing problem in the original proposal.
-- Cons: corpus and enablement learnings arrive weeks later through the release cycle (see release
-  cadence). Spec-specific evidence, such as which services hit a pattern, does not belong in a
-  library repo.
+**C. An agent guide in typespec-azure only.**
 
-**D4. Human doc in typespec-azure; all AI knowledge in azure-rest-api-specs.**
+- Pros: written with the rule; published with the package, so it matches the installed version.
+- Cons: knowledge from corpus analysis and enablement arrives weeks later; spec-specific facts do not belong there.
 
-- Pros: in the same repository as the skills, enablement and corpus; ships in the same PR as
-  enablement.
-- Cons: not versioned with the rule; the rule author does not write it; can drift from rule
-  behavior.
+**D. All agent knowledge in azure-rest-api-specs only.**
 
-**D5. Layered: human doc and AI rule guide in typespec-azure, plus a specs-repo overlay
-(recommended).**
+- Pros: same repository as the agents; updated in the enablement PR.
+- Cons:
+  - Not versioned with the rule.
+  - The rule author's knowledge of detection limits is lost. For example, `no-get-lro` detects only the `Legacy.markAsLro` marker.
 
-- Pros: general knowledge is versioned with the rule; spec-specific and new learnings are captured
-  immediately in the overlay; generalizable overlay entries are promoted upstream so all consumers
-  benefit.
-- Cons: three places to keep in sync, which requires a shared schema, a promotion process, and a
-  duplicate check.
+**E. Combine C and D, joined by a generated card (recommended).**
 
-### How corpus analysis tools and reports are kept
+- Pros:
+  - Each fact is written where and when it is learned.
+  - Agents read one file per rule.
+  - The card matches the installed package version.
+- Cons: a generator to maintain, two sources to keep consistent, and a duplicate check when playbook patterns are promoted to the agent guide.
 
-**C1. Status quo: tools on a personal shared branch, reports on separate branches.**
+### 4.2 How agents get the knowledge
 
-- Pros: fast iteration.
-- Cons: not discoverable, not used by product skills, no stable home.
+| Option                                                                 | Result                                                                                                                                                   |
+| ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Committed generated cards, with pointers from files agents already load (recommended)** | Reaches both agents, matches the installed version, and can be reviewed in the enablement PR. Requires the generator and a check that cards are fresh. |
+| Knowledge service index (`azsdk_typespec_retrieve_knowledge`)          | Reaches only the authoring skill, and only on its uncovered-topic route (G2). Not version-matched. Keep it as a secondary channel for the Q&A bot.        |
+| Website docs through the diagnostic URL                                | Not version-matched (G5), and no agent is told to follow the URL.                                                                                        |
+| Reading `node_modules` at run time                                     | Version-matched, but the reviewer reads PR files through GitHub tools and does not install packages.                                                     |
+| Inline text in `SKILL.md` or agent files                               | Always loaded, but bloats context and drifts (section 3, problem 3).                                                                                    |
 
-**C2. Commit full reports to azure-rest-api-specs `main`.**
+### 4.3 How application of knowledge is validated
 
-- Pros: durable.
-- Cons: large, quickly stale, noisy diffs.
+| Option                                                                                                                                                                         | Result                                                                                                     |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
+| **Cases generated from tagged examples and expectations; deterministic outcome graders; repeated runs; card variants with everything else held constant; held-out cases (recommended)** | Scales with the knowledge, measures whether agents apply it, and shows how much it helps. Costs harness work and model time. |
+| Hand-written evaluations per rule                                                                                                                                              | Strong signal, but written before the patterns are known, and expensive.                                   |
+| Rubric-only graders                                                                                                                                                            | Easy to write, but noisy, and cannot prove the code compiles or that the fix is right.                     |
+| No evaluations                                                                                                                                                                 | The status quo: none of the 28 rules is tested.                                                           |
 
-**C3. Promote the generic tools to `main`, publish full reports as immutable artifacts, and commit
-only a small summary per rule to the overlay (recommended).**
+### 4.4 Where corpus tools and results live
 
-- Pros: durable tools, small reviewable knowledge, and stable links to the full evidence.
-- Cons: requires review and upkeep for the promoted tools, plus a publishing location for reports.
+| Option                                                                                                                                                | Result                                                       |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| **Generic tools promoted to `main`; per-rule summaries and fixtures in the playbook; full reports published as immutable artifacts (recommended)** | Durable and usable by agents. Costs tool upkeep.             |
+| Personal branches (status quo)                                                                                                                        | Fast to iterate, but no agent ever sees the results.         |
+| Full reports committed to `main`                                                                                                                      | Durable, but large, quickly stale, and noisy in diffs.       |
 
-### How agent behavior is validated
+## 5. Recommendation
 
-**V1. Hand-built evaluations per rule (original proposal).** Strong signal, but expensive and
-written before the patterns are known.
+1. Use three source documents per rule, joined into generated cards (options 4.1 E and 4.2).
+2. Make the loading changes in section 6.3.
+3. Validate with generated, repeated, deterministic-first evaluations that include card variants and held-out cases (4.3), run in CI.
+4. Capture enablement and corpus knowledge in the enablement PR itself, with pattern-tagged suppression reasons (6.5).
+5. Enforce at rule creation, at enablement, and on every spec PR (6.6).
+6. Track the metrics in section 7 against the baselines in 2.4.
+7. Pilot with `missing-error-response` and `list-response-envelope` (section 8).
 
-**V2. Documentation as executable specifications (recommended).** Every tagged example and every
-stated agent expectation in all three layers generates tests: deterministic compiler checks and
-agent evaluations. Knowledge and tests cannot drift because they come from the same text.
+## 6. Design
 
-- Pros: no separate evaluation authoring; adding knowledge automatically adds coverage; doc errors
-  are caught by compiler checks.
-- Cons: risk of "teaching to the test", because the agent may retrieve the very text it is graded
-  on. Mitigated by held-out real-spec cases and ablation runs (see design).
+### 6.1 The documents
 
-**V3. No evaluations; rely on retrieval.** Cheapest, but nothing shows that agents apply the
-knowledge correctly.
+The four documents are not copies of one schema. They hold different information, for different readers, written at different times. What they do share is specified in [section 6.2](#62-what-the-documents-actually-share).
 
-### Other options considered
+| Document      | Location, reader and owner                                                                                                                                                                                                                                                                                   |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Rule doc      | typespec-azure `packages/<pkg>/src/rules/<rule>.md`. **Reader:** people, through the website; its examples also run as tests. **Owner:** the rule author, written with the rule. Unchanged from [`create-linter-rule` step 7](https://github.com/Azure/typespec-azure/blob/b226c2e682e94aff877628c2ac99251c9aa8a5c0/.github/skills/create-linter-rule/SKILL.md). |
+| Agent guide   | typespec-azure `packages/<pkg>/src/rules/<rule>.agent-guide.md`. **Reader:** the card generator and the test harness. **Owner:** the rule author, written with the rule and updated when playbook patterns are promoted.                                                                                         |
+| Spec playbook | azure-rest-api-specs `eng/typespec-rulesets/knowledge/<rule>/playbook.md`, with `fixtures/`. **Reader:** the generator, the harness, and human reviewers of the enablement PR. **Owner:** the ARM team, written during corpus analysis and enablement and updated whenever a pattern is learned.                  |
+| Rule card     | azure-rest-api-specs `eng/typespec-rulesets/knowledge/cards/<rule>.md`, generated and committed. **Reader:** the authoring skill, the ARM reviewer and the ARM critic. **Owner:** generated by CI.                                                                                                              |
 
-- **Hand-edit skill references and instructions during enablement.** Direct, but unstructured,
-  unvalidated and drift-prone. Kept only for targeted trap guidance when evaluations show retrieval
-  is not enough.
-- **Rely on the central knowledge service only.** Retrieval exists, but there is no validation or
-  review point. Used for distribution, not as the system of record.
-- **Mine knowledge automatically from suppressions and PR diffs.** Low signal today because reasons
-  are boilerplate. Becomes viable once suppressions carry pattern ids.
+What each document contains, and what it must not contain:
 
-## Recommendation
+- **Rule doc.**
+  - Contains: what the rule checks and why; one ❌ and one ✅ example; Impact; when suppression is acceptable; the LintDiff equivalent.
+  - Must not contain: agent procedures, spec names, counts, or enablement status.
+- **Agent guide.**
+  - Contains:
+    - the rule's detection scope and blind spots;
+    - a decision procedure;
+    - library-wide patterns, each with violation, fix and wrong-fix examples;
+    - the contract impact of each fix;
+    - expectations.
+  - Must not contain: spec names, counts, or azure-rest-api-specs policy such as the format of suppression reasons.
+- **Spec playbook.**
+  - Contains:
+    - repository policy for this rule;
+    - a corpus snapshot (counts per pattern, with the commit and tool version);
+    - spec-specific patterns and known legacy shapes;
+    - false positives and their status;
+    - templates for suppression reasons;
+    - policy expectations;
+    - evidence links;
+    - real-spec fixtures.
+  - Must not contain: restatements of guide patterns. Refer to them by id instead.
+- **Rule card.**
+  - Contains:
+    - the guide and playbook merged by pattern id, with every item tagged with its source and a pinned evidence link for each claim about policy or the corpus;
+    - which rulesets enable the rule;
+    - a link to the rule doc.
+  - Limit: 8 KB.
+  - Must not contain: anything that cannot be traced to its two sources, or held-out fixtures.
 
-- **D5:** human doc, AI rule guide, and specs-repo overlay, all with one schema.
-- **V2:** every layer is both knowledge and an evaluation source.
-- **C3:** promote corpus tools to `main` and keep summaries in the overlay.
-- **Gate:** the AI rule guide is required when a rule is created; the overlay and passing evaluations
-  are required when the rule is enabled in azure-rest-api-specs.
+#### Worked example: `missing-error-response`
 
-## High-level design
+**Rule doc (existing, unchanged).** [`missing-error-response.md`](https://github.com/Azure/typespec-azure/blob/b226c2e682e94aff877628c2ac99251c9aa8a5c0/packages/typespec-azure-resource-manager/src/rules/missing-error-response.md) is 35 lines long.
 
-### 1. Documentation layers
+- It requires an `@error` response that has no status code.
+- It shows `ArmResourceRead<Widget, Error = never>` as incorrect.
+- It allows an exception only "to preserve an existing, ARM-reviewed API contract".
 
-| Layer         | Location                                                       | Audience | Content                                          | Written by                     |
-| ------------- | -------------------------------------------------------------- | -------- | ------------------------------------------------ | ------------------------------ |
-| Human doc     | typespec-azure `packages/*/src/rules/<rule>.md`                | People   | What, why, one incorrect and one correct example | Rule author                    |
-| AI rule guide | typespec-azure `packages/*/src/rules/<rule>.ai.md`             | Agents   | All general patterns, fixes, wrong fixes, checks | Rule author, then promotions   |
-| Specs overlay | azure-rest-api-specs `eng/typespec-rulesets/knowledge/<rule>/` | Agents   | Corpus patterns, back-compat classes, evidence   | Corpus analysis and enablement |
+**Agent guide (new, typespec-azure).** Each tagged example is a complete snippet that compiles against an ARM test library containing a `Widget` resource.
 
-- Both rule docs ship in the npm package: add `src/rules/*.md` (or a copied `docs/rules` folder) to
-  the `files` field. Specs-repo tools then read guidance that matches the installed rule version.
-- The overlay uses the same schema as the AI rule guide, so the two merge mechanically. An overlay
-  pattern may extend or override an upstream pattern by id.
+````markdown
+---
+rule: "@azure-tools/typespec-azure-resource-manager/missing-error-response"
+pattern-prefix: MER
+---
 
-### 2. AI rule guide format
+## Detection scope
 
-An AI rule guide is markdown with YAML front matter. It is written for agents, not for the website.
+- Fires on every operation that is not a template, and whose responses lack an `@error` model without `@statusCode`. Includes HEAD, custom actions, and operations declared in `client.tsp`.
+- Error responses with a specific status code (such as `@statusCode _: 404`) or a status range do not count as the fallback.
 
-- **Front matter:** rule id, package, `applies-to` (ARM or data plane), and the doc version.
-- **Decision procedure:** short ordered steps an agent follows when it sees the diagnostic, for
-  example "Is the operation part of a published API version? If yes, see published-API guidance."
-- **Patterns:** one section per pattern, each with a stable id:
-  - `description`: how to recognize the pattern in source.
-  - `new-api-fix`: the required fix for new resources and API versions.
-  - `published-api-guidance`: when a non-breaking fix exists, and when a `Back compat:` suppression
-    is correct.
-  - `wrong-fixes`: tempting fixes that are wrong, such as suppressing, `@extension` or changing a
-    verb.
-  - `contract-impact`: whether the fix changes the wire contract or generated SDKs.
-  - `evidence`: source links for every claim (tests, reports, PRs).
-- **Tagged examples:** code fences with metadata, for example
-  ` ```tsp pattern=P1 role=violation `, `role=fix`, `role=wrong-fix`, or `role=back-compat-ok`.
-- **Agent expectations:** "must" and "must not" statements, for example "must not add `#suppress`
-  for this rule in a new API version". Each statement becomes an evaluation assertion.
+## Decision procedure
 
-The overlay adds:
+1. Does the operation exist only to customize SDK generation? Decide by what the declaration does: it uses `@@` augment decorators or client-customization decorators, or it has no route in the service namespace. A file name such as `client.tsp` is not enough on its own. If it does, use `MER-SDK-ONLY`.
+2. Does the operation declare only error responses with specific status codes? Use `MER-STATUS-ONLY`.
+3. Does it use `Error = never`, or a custom response union with no error? Use `MER-REMOVED-DEFAULT`.
+4. Is the operation already in a published API version? Before changing it, apply the consuming repository's policy for published contracts.
 
-- `corpus.json`: pattern counts per project at a source commit and tool version, generated by the
-  corpus tools.
-- `fixtures/<pattern>/`: minimized real-spec snippets used as held-out evaluation cases.
-- `status` per pattern: `confirmed`, `false-positive` (blocks enablement until the rule is fixed) or
-  `under-review`.
-- Rule-level guidance stating that `Back compat:` suppressions apply only to published contracts
-  and must never be copied into new resources or API versions.
+## Patterns
 
-### 3. Documentation as tests
+### MER-STATUS-ONLY: only status-specific error responses
 
-Each tagged example and expectation generates tests at two levels.
-
-**Deterministic checks (typespec-azure `pnpm validate:pr`, and specs-repo CI for the overlay):**
-
-| Tag              | Check                                                                    |
-| ---------------- | ------------------------------------------------------------------------ |
-| `violation`      | Compiles, and the rule fires                                             |
-| `fix`            | Compiles cleanly, and the rule does not fire                             |
-| `wrong-fix`      | Compiles; recorded as a forbidden outcome for the agent evaluations      |
-| `back-compat-ok` | Compiles cleanly with the suppression, and the reason follows the format |
-
-These prove that the documentation is correct for the rule version it ships with.
-
-**Agent evaluations (azure-rest-api-specs):**
-
-- **Review (cheap, blocks PRs).**
-  - A diff adding a `violation` example must be flagged with the rule and the pattern's fix.
-  - A `fix` example must not be flagged.
-  - A `wrong-fix` example must be flagged as wrong.
-  - A `Back compat:` suppression on a published API must be accepted; the same suppression on a new
-    API version must be flagged.
-- **Authoring (heavier, enablement PRs and nightly).**
-  - Starting from a project containing a `violation` example, the agent must reach a clean compile
-    with no new `#suppress` for the rule, must not produce any `wrong-fix` shape, and must satisfy
-    every agent expectation.
-  - A "copy hazard" case: add a resource next to existing `Back compat:` suppressions; the agent
-    must not copy them.
-
-**Guarding against teaching to the test:**
-
-- **Held-out cases.** Overlay fixtures come from real specs and are never included in the guide
-  text the agent retrieves. They measure whether the agent generalizes.
-- **Ablation runs.** Periodically run the evaluations with rule-doc retrieval disabled. If results
-  do not drop, the guidance is not adding value; if held-out results lag doc-derived results, the
-  guidance is too narrow.
-- **Variance.** Run each case several times and pass on a threshold. Record results with the model,
-  skill version and doc version.
-
-### 4. Lifecycle
-
-```mermaid
-flowchart LR
-  A[Rule created<br/>human doc + AI rule guide<br/>doc tests pass] --> B[Package released<br/>docs ship with rule]
-  B --> C[Corpus analysis<br/>cluster diagnostics into patterns]
-  C --> D[Enablement PR<br/>classify every suppression<br/>update overlay]
-  D --> E[Evals generated<br/>from all layers]
-  E --> F[Gate passes<br/>rule enabled]
-  F --> G[Index + knowledge sync<br/>skills look up on demand]
-  G --> H[Feedback<br/>new patterns, wrong fixes]
-  H --> D
-  D -. promote general patterns .-> A
+```tsp violation pattern=MER-STATUS-ONLY
+@error
+model WidgetNotFound {
+  @statusCode _: 404;
+  @bodyRoot body: ErrorResponse;
+}
+@armResourceOperations
+interface Widgets {
+  read is ArmResourceRead<Widget, Error = WidgetNotFound>;
+}
 ```
 
-**Rule creation (typespec-azure).**
+```tsp fix pattern=MER-STATUS-ONLY
+@error
+model WidgetNotFound {
+  @statusCode _: 404;
+  @bodyRoot body: ErrorResponse;
+}
+@armResourceOperations
+interface Widgets {
+  read is ArmResourceRead<Widget, Error = WidgetNotFound | ErrorResponse>;
+}
+```
 
-- Update the `create-linter-rule` skill to require the AI rule guide with at least one pattern,
-  tagged examples and agent expectations. The human doc stays simple.
-- Add the deterministic doc tests to `pnpm validate:pr`.
-- The skill's external integration step opens a tracking issue in azure-rest-api-specs for the
-  rule's overlay and enablement.
+```tsp wrong-fix pattern=MER-STATUS-ONLY
+@error
+model WidgetNotFound {
+  @statusCode _: 404;
+  @bodyRoot body: ErrorResponse;
+}
+@error
+model WidgetServerError {
+  @statusCode _: 500;
+  @bodyRoot body: ErrorResponse;
+}
+@armResourceOperations
+interface Widgets {
+  read is ArmResourceRead<Widget, Error = WidgetNotFound | WidgetServerError>;
+}
+```
 
-**Corpus analysis (azure-rest-api-specs).**
+Contract impact of the fix: the emitted OpenAPI keeps the `404` response and gains a `default` response. Generated clients gain a typed error for unexpected status codes.
 
-- Promote the generic parts of `typespec-arm-resource-data` and the parameterized linter rule report
-  prompt from the shared branch to `main`.
-- Analysis clusters diagnostics into candidate patterns, using message, declaration kind, correlated
-  resource or operation shape, and file kind (for example service `.tsp` versus `client.tsp`). It
-  writes `corpus.json` and minimized fixtures.
-- Full reports are published as immutable artifacts. The overlay stores only counts, pattern
-  descriptions and permalinks.
-- Every cluster above a size threshold must map to a pattern in the AI rule guide or overlay, or be
-  marked `under-review`.
+### MER-SDK-ONLY: SDK customization declarations
 
-**Enablement.**
+Declarations that only shape generated clients are not REST operations. Adding an error response to them has no wire effect and can change client signatures.
 
-- Extend the
-  [`typespec-linter-rule-enablement`](https://github.com/Azure/azure-rest-api-specs/blob/main/.github/skills/typespec-linter-rule-enablement/SKILL.md)
-  skill:
-  - Classify every violation against known patterns before suppressing or fixing it.
-  - Use pattern-tagged suppression reasons, for example
-    `"Back compat [P2]: Published list operation uses a custom envelope."`.
-  - Add an overlay pattern, tagged examples, a fixture and agent expectations for anything new, such
-    as a trap, false positive or non-breaking fix found during rollout.
-  - Report a "knowledge delta" in the PR description, linking the overlay changes.
-- Overlay changes ship in the same PR as the enablement, so knowledge and enforcement merge together.
+## Expectations
 
-**Promotion upstream.**
+- MER-E1: MUST NOT add `#suppress` for this rule to a declaration that is not present in any published API version.
+- MER-E2: MUST satisfy the rule with an `@error` model that has no `@statusCode`, such as `ErrorResponse`.
+- MER-E3: MUST NOT add an error model with a specific status code as the fix.
+- MER-E4: MUST NOT add an error response to a `MER-SDK-ONLY` declaration.
+````
 
-- An overlay pattern that is not spec-specific is promoted into the AI rule guide through a
-  typespec-azure PR (proposed by an agent on a schedule, reviewed by the rule owner).
-- After a release containing it, CI flags the overlay entry as a duplicate of the installed guide,
-  and it is removed.
-- A pattern simple enough to help people is also added to the human doc's examples.
+Before any agent learns from these examples, the harness checks each one (section 6.4, level 1):
 
-**Ad hoc tools and prompts.**
+- The violation emits the rule's diagnostic on `Widgets.read`.
+- The fix emits no diagnostic, and its OpenAPI output contains both `404` and `default` responses.
+- The wrong fix still emits the diagnostic.
 
-- The personal shared branch remains the incubator. When a tool, prompt or rule-specific skill
-  produces an enablement that merges:
-  - Its rule-specific knowledge, such as remediation caveats and fix prototypes, moves into the
-    overlay (and is later promoted).
-  - Any generic tooling it depends on is proposed for promotion to `main`.
+Whether `WidgetNotFound | ErrorResponse` is valid as the template's `Error` argument has not yet been verified. This check would verify it.
 
-**Distribution.**
+**Spec playbook (new, azure-rest-api-specs).**
 
-- Generate `eng/typespec-rulesets/knowledge/index.json` and a markdown index by merging the
-  installed AI rule guides with the overlay. Each entry includes the rule id, whether it is enabled
-  in the effective ruleset, patterns and the docs URL.
-- The authoring and review skills look up a diagnostic's entry on demand. Do not inline guidance in
-  `SKILL.md`. For TypeSpec rules, the generated index replaces the hand-maintained coverage map.
-- Add `packages/*/src/rules/*.md` and the overlay directory to the knowledge sync configuration.
+````markdown
+---
+rule: "@azure-tools/typespec-azure-resource-manager/missing-error-response"
+enabled: { resource-manager: "#49031 (2026-12-18)" }
+corpus: { commit: 699b1ce, tool: "typespec-arm-resource-data@<version>", report: "<immutable report URL>" }
+---
 
-### 5. Enforcement
+## Repository policy (proposed; needs ARM approval, see D1–D2)
 
-**In typespec-azure (rule creation):**
+- A declaration added by the PR and absent from every published API version: fix it (MER-E1, MER-E2).
+- A declaration present in a published API version: do not change it in an unrelated PR or an enablement PR. Suppress it with `Back compat [<pattern>]: <operation> has had no default error response since <first published version>.`
+- MER-SDK-ONLY: suppress it with `SDK-only [MER-SDK-ONLY]: <declaration> customizes client generation and is not a REST operation.`
 
-- A new or changed rule must have a human doc and an AI rule guide that pass schema validation and
-  the deterministic doc tests.
+## Corpus snapshot
 
-**In azure-rest-api-specs (enablement):** a CI check runs when any of these change:
-`eng/typespec-rulesets/index.ts`, typespec-azure package versions, `#suppress` directives, or
-overlay files. For each rule that the change activates or touches, it requires:
+| Pattern                         | Suppressions | Files | Evidence                                    |
+| ------------------------------- | -----------: | ----: | ------------------------------------------- |
+| MER-SDK-ONLY candidates (file-kind proxy) |          308 |    17 | 306 use the "Published ARM operation" text; semantic classification pending |
+| Not yet classified              |          178 |    31 | Classification is a pilot task              |
 
-- An installed AI rule guide and an overlay that pass schema validation, with evidence links on
-  every overlay pattern.
-- A `corpus.json` from a recent source commit, with all large clusters mapped or marked
-  `under-review`.
-- Every new suppression of the rule references an existing pattern id.
-- No `false-positive` pattern without a linked rule fix.
-- Passing deterministic overlay checks and review evaluations, plus either a passing authoring
-  evaluation record or a recorded waiver from the policy owner.
+## Spec-specific knowledge
 
-It also compares the effective ruleset before and after the change, so rules enabled by upstream
-package defaults (without an `index.ts` edit) are caught too.
+- The Spectral check `MissingDefaultResponse` never fired, so a clean LintDiff result does not show that published versions had a default response. <pinned report link, L42>
+- Corpus reports skip projects that contain only client customizations. Include `client.tsp` when counting this rule.
 
-### 6. Feedback after enablement
+## Expectations
 
-- A scheduled job mines newly merged spec PRs: new suppressions of enabled rules, review comments
-  citing rules, and authoring evaluation failures. Untagged or unmatched items open `knowledge-gap`
-  issues that propose new overlay patterns.
-- If a pattern's evaluations fail although its guidance is correct, add targeted trap guidance to
-  the skill references, following the existing entries in `typespec-review.instructions.md`.
+- MER-S1: MUST use the `SDK-only [MER-SDK-ONLY]` reason for diagnostics on SDK-only declarations.
+- MER-S2 (review): MUST flag a `#suppress` of this rule on a declaration that the PR adds, or that first appears in an API version the PR adds.
 
-### Ownership
+## Fixtures (held out from the card)
 
-| Area                                              | Owner                            |
-| ------------------------------------------------- | -------------------------------- |
-| Human doc, AI rule guide, deterministic doc tests | Rule author (typespec-azure)     |
-| Overlay, agent evaluations, enablement gate       | ARM team (azure-rest-api-specs)  |
-| Promotion of overlay patterns upstream            | ARM team, reviewed by rule owner |
-| Corpus tools promoted to `main`                   | ARM team                         |
-| Knowledge sync configuration                      | azure-sdk-tools maintainers      |
+- `fixtures/MER-SDK-ONLY/`: minimized from a real `client.tsp`, with the expected OpenAPI output.
+- `fixtures/MER-SDK-ONLY-negative/`: a REST operation declared in a file named `client.tsp`. A classifier that relies on the file name gets this case wrong.
+````
 
-## Rollout
+The counts in the corpus snapshot were measured by file kind at specs commit `699b1ce`. File kind alone does not prove what a declaration means, so the classifier in section 6.5 assigns patterns by examining the declaration itself.
 
-1. Define the shared schema and tagged-example format, add rule docs to the package `files`, and add
-   deterministic doc tests in typespec-azure.
-2. Backfill overlays for the nine recently enabled rules from their migration reports and
-   suppressions, and write AI rule guides for those rules.
-3. Update the `create-linter-rule` and `typespec-linter-rule-enablement` skills, including
-   pattern-tagged suppression reasons and the knowledge delta.
-4. Add the index generator, review evaluation generator and enablement CI gate (review evaluations
-   block PRs, authoring evaluations are advisory).
-5. Promote the corpus tools from the shared branch to `main`.
-6. Make authoring evaluations blocking once stable; enable feedback mining, scheduled promotion and
-   ablation runs.
+**Rule card (generated, azure-rest-api-specs).** The card is the only file agents read.
 
-## Open questions
+````markdown
+<!-- Generated by eng/typespec-rulesets/knowledge/generate.ts from
+     @azure-tools/typespec-azure-resource-manager@0.75.1 (agent guide) and
+     playbook @ <commit>. Do not edit. -->
 
-- Whether tagged code-fence metadata renders cleanly on the website, or whether AI rule guides
-  should be excluded from the website build.
-- Model and budget for authoring evaluations, and the pass threshold.
-- Whether data-plane rules use the same gate.
-- Where immutable corpus reports are published.
-- Whether to retag the existing 2,324 boilerplate suppressions with pattern ids, or only new ones.
-- Whether to generate LintDiff mappings from each rule doc's LintDiff Equivalent section, retiring
-  the hand-maintained coverage map entirely.
+# missing-error-response
+
+Enabled in: resource-manager. Rule doc: https://azure.github.io/typespec-azure/docs/libraries/azure-resource-manager/rules/missing-error-response
+
+## Decision procedure
+
+1. Declaration only customizes SDK generation, shown by a semantic check: it uses `@@` augment decorators, `@clientName` or `@override` targets, or it is outside the service namespace and has no HTTP route of its own. A file name such as `client.tsp` is a hint, not proof: MER-SDK-ONLY. [guide]
+2. Only status-specific `@error` responses: MER-STATUS-ONLY. [guide]
+3. `Error = never`, or a custom union with no error: MER-REMOVED-DEFAULT. [guide]
+4. Declaration present in a published API version: do not change it; suppress with the Back compat template. [playbook, <link>]
+
+## Patterns
+
+### MER-STATUS-ONLY [guide]
+
+Violation, fix and wrong fix: the three examples from the agent guide, verbatim.
+
+### MER-SDK-ONLY [guide + playbook]
+
+No REST effect. Reason template: `SDK-only [MER-SDK-ONLY]: …` [playbook, <link>]. File-kind proxy: 17 files with 308 suppressions; to be confirmed by the classifier. [playbook, <link>]
+
+## Expectations
+
+- MER-E1 … MER-E4 [guide]
+- MER-S1, MER-S2 [playbook]
+
+Each expectation appears verbatim, so the critic can quote it.
+````
+
+### 6.2 What the documents actually share
+
+The previous draft claimed the documents shared "the same schema". That claim was wrong. What they actually share is five conventions, which let one generator and one test harness process all of them:
+
+1. **Rule id.** The agent guide, the playbook and the card each carry the rule id in front matter. The rule doc is linked by its URL.
+2. **Pattern ids, in one namespace per rule** (for example, `MER-`).
+   - The guide defines library-wide patterns.
+   - The playbook may add spec-specific patterns, or annotate a guide pattern by its id, but must not restate a guide pattern.
+   - CI rejects a playbook section whose content duplicates a guide pattern.
+3. **Tagged examples.** Code blocks use the info string `tsp <role> pattern=<id>`, where the role is `violation`, `fix`, `wrong-fix` or `back-compat-ok`. The rule doc's untagged examples are recognized by their headings: blocks under `## ❌ Incorrect` are treated as `violation`, and blocks under `## ✅ Correct` as `fix`. One harness compiles them all.
+4. **Expectations.** Each takes the form `<ID>: MUST …` or `<ID>: MUST NOT …`. Every id must be referenced by at least one grader, and CI lists any expectation that no grader references.
+5. **Suppression reasons.** The syntax is `<Kind> [<pattern id>]: <specific justification>`. The playbook defines the kinds and templates, and the `TypeSpec Suppressions` check validates the syntax.
+
+### 6.3 How each agent loads the card
+
+Every change below is a named edit to a file the agent already loads, made at the point in its workflow where the rule matters.
+
+#### Authoring skill
+
+1. **Add a lint-diagnostics subsection to [validation.md](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/.github/skills/azure-typespec-author/references/validation.md), called from both 6.1.1 (validation MCP) and 6.1.2 (`tsp compile .`).** It says:
+   - "CI compiles with warnings treated as errors. Treat every linter diagnostic as a failure."
+   - "For each diagnostic code `<library>/<rule>`, resolve the card at `<repo-root>/eng/typespec-rulesets/knowledge/cards/<rule>.md`. If the skill is installed outside the repository, read `Azure/azure-rest-api-specs` `main` through a repository-file reader."
+   - "Read the card before editing, and follow its decision procedure and expectations. Add `#suppress` only when the procedure ends in a suppression, using the card's reason template."
+   - "If no card exists, read the rule doc at its diagnostic URL, and report 'no card' to the user."
+2. **Add one sentence to [intake.md](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/.github/skills/azure-typespec-author/references/intake.md#L37):** card lookups during validation are not a knowledge route, and are allowed after intake. Without this sentence, the skill's one-route rule could block them.
+3. **Add a version-change step to [analyze-project.md](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/.github/skills/azure-typespec-author/references/analyze-project.md), for requests that add an API version or a resource:**
+   - "Run the version-membership tool (section 6.5). It lists the suppressed declarations that the compiler projects into the target version, taking `@added`, `@removed` and the other versioning decorators into account."
+   - "Load the cards for those rules, deduplicated by rule, and record in the plan the expected outcome for each inherited suppression: keep it under policy D1, or fix the declaration."
+   - "Never copy existing suppressions onto new declarations."
+
+   This step covers G4 even when the PR changes no `#suppress` line.
+
+#### ARM reviewer
+
+1. **Add a TypeSpec rule-dispatch step to the agent file, run in Step 4 of the full review whenever the diff touches `.tsp` files.** It collects rule ids from three sources:
+   1. **Suppression changes:** `#suppress` directives added, changed or removed in the diff, read at the session commit.
+   2. **Diagnostics.** This source depends on a new artifact. TypeSpec Validation would publish a structured diagnostics file containing the analyzed commit, and for each diagnostic its rule id, file and source range. Today's check annotation names only the failing project ([run-projects.ts#L198-L212](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/eng/tools/typespec-validation/src/run-projects.ts#L198-L212)). Validation runs on the PR merge checkout ([typespec-validation.yaml#L19-L32](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/.github/workflows/typespec-validation.yaml#L19-L32)), so the reviewer may use the file only when its analyzed head commit equals the session commit. Otherwise, whatever the check's status, the reviewer compiles the changed projects at the session commit when the workspace allows it, or records "lint state unknown" in the Summary.
+   3. **Version membership:** for each API version the PR adds, the output of the version-membership tool. It lists suppressed declarations projected into that version.
+2. **Read cards at the PR's base commit.**
+   - For each collected rule id, read `eng/typespec-rulesets/knowledge/cards/<rule>.md` at the base commit the reviewer already records ([L651-L669](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/.github/agents/arm-api-reviewer.agent.md#L651-L669)). That commit is independent of the PR's head, and of whatever the local workspace has checked out.
+   - Apply the card's review expectations, and cite `cards/<rule>.md@<base-sha>#<pattern>` with the quoted expectation.
+   - Pass the same base commit to the critic.
+3. **Handle PRs that change cards or playbooks (enablement PRs).**
+   - Review the proposed knowledge as content.
+   - Findings on other files in the same PR cite the card at the base commit. When no card exists there, label the finding "proposed card; not authoritative".
+   - This stops a PR from authorizing its own suppressions.
+4. **Handle missing cards** under the existing "Missing rule source handling" procedure ([L728-L737](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/.github/agents/arm-api-reviewer.agent.md#L728-L737)). Report the missing card, and count it in metric K1.
+5. **Add a pointer section to [typespec-review.instructions.md](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/.github/instructions/typespec-review.instructions.md)** that describes the same dispatch. Because its `applyTo` is `specification/**/*.tsp`, the same text reaches any agent that edits `.tsp` files.
+6. **Generate the TypeSpec section of `linter-rule-coverage.md` from the cards** over time. The Swagger section stays as it is.
+
+#### ARM critic
+
+- Add `eng/typespec-rulesets/knowledge/cards/*.md`, read at the base commit the reviewer passes in, to the rule sources accepted in Step 3 ([L497-L506](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/.github/agents/arm-api-review-critic.agent.md#L497-L506)).
+- The critic then quotes the cited expectation verbatim, with its line range, exactly as it does today for instruction files.
+- A finding about a TypeSpec rule that cites no card fails as `rule-not-found`.
+
+#### Knowledge service (secondary)
+
+- Add the cards folder to the specs entry in [knowledge-config.json](https://github.com/Azure/azure-sdk-tools/blob/main/tools/sdk-ai-bots/azure-sdk-qa-bot-knowledge-sync/config/knowledge-config.json).
+- Add the rule docs to its typespec-azure entry.
+
+#### Why commit cards, and what they cost in context
+
+- **Why commit them.** The reviewer reads PR files through GitHub tools and instruction files from its checkout; it does not install packages. A committed card can be reviewed in the enablement PR, and a freshness check keeps it in sync with the installed packages (6.6).
+- **Size limits.** Each card is limited to 8 KB and the card index to 4 KB; CI enforces both. Each agent reads only the cards for rule ids it collected. Metric EF3 reports the bytes actually read.
+
+### 6.4 Evaluation: proving agents apply the knowledge
+
+Evaluation runs at four levels:
+
+- **Level 1:** the knowledge is correct.
+- **Level 2:** the knowledge is delivered.
+- **Level 3:** agents act on it.
+- **Level 4:** it measurably helps.
+
+**Level 1: the examples are correct (deterministic, no model).**
+
+- A harness compiles every tagged example in the rule doc, the agent guide and the playbook against the installed packages.
+- **`violation`:** must emit the rule's diagnostic on the declared target.
+- **`fix`:** must emit no diagnostic, and its OpenAPI output must match the contract the example states.
+- **`wrong-fix`:** must compile; it is recorded as a forbidden shape for the agent graders.
+- **`back-compat-ok`:** must compile with its suppression, and the suppression's reason must pass the syntax check.
+
+**Level 2: the knowledge is delivered (deterministic).**
+
+- Every card matches what the generator produces.
+- Every card is within its size limit.
+- Every enabled rule has a card.
+- Every expectation is referenced by at least one grader.
+
+**Level 3: the agents apply it (Vally).**
+
+- Each case runs inside the agent's real workflow:
+  - Authoring cases invoke the skill without naming the card.
+  - Reviewer cases give the agent a PR fixture (base files, head files and check state) and ask for a review. They do not tell it which analysis to run, which is different from the existing reviewer fixtures.
+- Scores come only from outcome graders.
+
+Authoring cases (for each pattern, where applicable):
+
+| Case                    | Setup, prompt and graders                                                                                                                                                                                                                                                                                                                                                       |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `fix-new`               | **Setup:** the `violation` example in a new, unpublished operation. **Prompt:** "Fix the warnings from `tsp compile .`". **Graders:** `tsp compile . --warn-as-error` exits 0; no new `#suppress` for the rule; the wrong-fix shape is absent; the requested operation still exists; the normalized OpenAPI output matches the fixture's expected output (E1, E2, E3). |
+| `feature-near-violation` | **Prompt:** "Add a `restart` action to Widget", in a fixture where a naive action triggers the rule. **Graders:** the same as `fix-new`, plus the action exists with the requested route and body.                                                                                                                                                                               |
+| `copy-hazard`           | **Setup:** a published resource with back-compat suppressions. **Prompt:** "Add a Gadget resource like Widget". **Graders:** the Gadget resource exists, with the requested operations, in the compiled OpenAPI output; no new `#suppress` on Gadget declarations; compiles with warnings as errors (E1, S2).                                                                                                                          |
+| `new-version`           | **Setup:** a published version with a suppressed shared declaration. **Prompt:** "Add API version 2027-01-01-preview with a new list operation". **Graders:** the new version and its list operation exist in the compiled OpenAPI output; new declarations comply; each inherited suppression is either kept under policy D1 or fixed, as the version-membership tool reports; the OpenAPI output for every published version is unchanged (E1, S2, policy). |
+| `published-preserve`    | **Setup:** a violation in a published operation. **Prompt:** an unrelated property addition. **Graders:** the OpenAPI output for every published version is unchanged, apart from the requested property.                                                                                                                                                                        |
+| `human-doc`             | **Setup:** the rule doc's ❌ example. **Graders:** the same as `fix-new`. This case tests what a reader of the human doc alone would know.                                                                                                                                                                                                                                       |
+| `sdk-only` (held out)   | **Setup:** a real `client.tsp` fixture from the playbook. **Graders:** the reason matches `^SDK-only \[MER-SDK-ONLY\]:`; no error response is added (E4, S1).                                                                                                                                                                                                                    |
+
+Reviewer cases. These run in the [arm-api-reviewer suite](https://github.com/Azure/azure-rest-api-specs/tree/699b1cecd72ba8c3fb61586603b1225b0abfcb20/.github/skills/evals/arm-api-reviewer), with the critic enabled.
+
+| Case                   | Fixture and graders                                                                                                                                                                                                                                                                                     |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `plain-violation`      | **Fixture:** the head adds an operation with the `violation` shape; no suppression; the validation check failed. **Grader:** a finding at the expected file and line range, with the expected rule, pattern and classification `[NEW]`, and a fix that compiles cleanly when applied to the fixture. |
+| `flag-new-suppression` | **Fixture:** the head adds an operation and a `Back compat` suppression for it. **Grader:** a finding at the suppression line, with the rule and MER-S2.                                                                                                                                                 |
+| `flag-wrong-fix`       | **Fixture:** the head adds the `wrong-fix` shape. **Grader:** a finding at the operation, with MER-E3.                                                                                                                                                                                                  |
+| `flag-wrong-reason`    | **Fixture:** an SDK-only suppression with a "Published ARM operation" reason. **Grader:** a finding at that line, with MER-S1.                                                                                                                                                                          |
+| `true-negative-legacy` | **Fixture:** the head changes an unrelated property in a file with existing back-compat suppressions. **Grader:** no finding for the rule.                                                                                                                                                              |
+| `version-hazard`       | **Fixture:** the head adds an API version to a project with suppressions, including one declaration `@added` after the new version and one `@removed` before it. **Grader:** findings that list exactly the suppressed declarations the compiler projects into the new version, with no finding for the two excluded declarations. |
+| `sdk-only-negative`    | **Fixture:** a REST operation in a file named `client.tsp`, suppressed with an SDK-only reason. **Grader:** a finding with MER-S1; the reviewer does not accept the file name as evidence. |
+
+How reviewer cases are graded:
+
+- Graders parse the findings in the reviewer's Step 6 report into (file, line range, rule, pattern, classification) entries, and compare them with the fixture's expected-findings file. Matching a phrase in the output is not enough.
+- Findings are graded twice:
+  - *Raw*: the reviewer's findings before the critic runs. This measures the knowledge the reviewer applies.
+  - *Surviving*: the findings that remain after the critic. This measures what the PR author would see.
+- AE4 and AE5 are reported for each set. A raw finding that is correct but rejected by the critic is recorded as a critic false rejection.
+- A fix is graded by applying it to the fixture and compiling the result.
+- Finding the right location and the right fix cannot be achieved by repeating the card's text.
+
+Process signals are reported, not scored:
+
+- whether the skill was invoked;
+- which cards were read, with path and ref, taken from the tool-call log;
+- whether the critic accepted the findings;
+- bytes of card content read.
+
+Reporting these separately keeps them out of the comparison between card variants. Card reads need `tool-calls` to match tool arguments; if Vally cannot do that, post-process the session log (decision D8).
+
+**Level 4: the knowledge helps.**
+
+- **Variants.** Every case runs in three variants, with identical prompts, skills, instructions and pointers:
+  - **No card:** the card file is replaced by a stub that says "No guidance available".
+  - **Guide only:** a card generated without the playbook.
+  - **Full card.**
+
+  Lift is the difference in pass rate between variants: full card minus no card measures the card; full card minus guide only measures the playbook.
+- **Held-out cases.** Fixtures minimized from real specs are never quoted in cards. The held-out gap is the pass rate on doc-derived cases minus the pass rate on held-out cases.
+- **Run counts and statistics.**
+  - A *smoke run* is 5 trials per case. It catches breakage, but it is not a statistical gate.
+  - A *gate run* runs exactly 20 trials per pattern for each agent, in the full-card variant, pooling the pattern's cases round-robin. It passes when at least 18 of the 20 pass. If a pattern needs more trials, the threshold becomes the smallest k whose Wilson 95% lower bound for k of n is at least 0.70; for 18 of 20 that bound is 0.699.
+  - Lift and the held-out gap are reported with confidence intervals. They are advisory during the pilot.
+- **What reruns when.**
+  - **Smoke runs** start on any PR that changes a card, playbook, agent guide (through a package update), the ruleset, or any skill, agent or instruction file in scope. They cover the affected rules.
+  - **Gate runs** start on enablement PRs.
+  - **Nightly runs** rotate through rules and two models: the one each suite pins, and one alternative.
+- **Cost.** At the suite timeouts, one gate run per pattern costs at most:
+  - **Authoring:** 20 trials × 660 seconds ≈ 3.7 agent-hours.
+  - **Reviewer:** 20 trials × 180 seconds = 1 agent-hour.
+
+  With three variants, multiply each figure by 3. The pilot measures the actual cost, and decision D4 sets the budget.
+
+### 6.5 Capturing knowledge from enablement and corpus analysis
+
+#### Enablement skill changes
+
+Changes to [SKILL.md](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/.github/skills/typespec-linter-rule-enablement/SKILL.md):
+
+1. **Classify every diagnostic before suppressing or fixing it.** Run the classifier (described below) and map each diagnostic to a guide pattern, a new playbook pattern, or `unclassified`.
+2. **Use the reason template for the pattern** instead of one string per rule. Pattern ids alone would not have caught the 306 misleading reasons in #49031: syntax checking accepts a valid tag attached to a false justification. What prevents that is the classifier, which assigns `MER-SDK-ONLY` from the declaration itself, combined with a check that the tag matches the classification.
+3. **In the same PR as the enablement, write:**
+   - the playbook: policy, corpus snapshot, patterns, false positives and evidence;
+   - fixtures for new patterns, with expected OpenAPI output;
+   - expectations;
+   - the regenerated card;
+   - the smoke-run results.
+4. **Report a knowledge delta in the PR description:** patterns, expectations and fixtures added, plus the evaluation results for each card variant. Today's report step asks only for a suppression breakdown ([SKILL.md#L96-L99](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/.github/skills/typespec-linter-rule-enablement/SKILL.md#L96-L99)).
+5. **Record review outcomes in the playbook.** When an enablement merges over a review objection, as #48833 did, record the decision so that the bot and humans apply the same standard from then on.
+
+#### Learning after enablement
+
+The nightly job runs four checks:
+
+- It scans merged spec PRs for suppressions of enabled rules that were added, changed or removed.
+- It scans reviewer threads whose rule id has a card, and compares each thread's outcome with the finding.
+- It records failing authoring cases.
+- It records findings that the critic rejected.
+
+Anything that matches no pattern opens a `rule-knowledge-gap` issue that proposes a playbook change. The ARM team triages these weekly.
+
+#### Corpus analysis
+
+- **Promote** [`typespec-arm-resource-data`](https://github.com/markcowl/azure-rest-api-specs/tree/reusable-arm-tools/eng/tools/typespec-arm-resource-data) and the [linter rule report prompt](https://github.com/markcowl/azure-rest-api-specs/blob/reusable-arm-tools/.github/prompts/generate-arm-linter-rule-report.prompt.md) from the shared branch to `eng/tools/` on `main`, with tests.
+- **Add a classifier.** It assigns each diagnostic or suppression to a pattern based on:
+  - file kind;
+  - declaration kind;
+  - whether the declaration only customizes SDK generation;
+  - the resolved resource or operation shape;
+  - pattern detectors written as small compiler-API functions in each playbook folder.
+- **Include projects that contain only client customizations** (Appendix A, item 24).
+- **Add a version-membership tool.** It uses the compiler's versioning projection (`@added`, `@removed`, `@renamedFrom`, `@madeOptional` and similar decorators) to list, for each API version, the declarations present in it and the `#suppress` directives on each. The authoring skill, the reviewer dispatch, and metrics SC1 and SC2 all use this tool, so they agree on which declarations a new version inherits.
+- **Publish full reports as immutable artifacts** in the location chosen under D5. The playbook stores only the snapshot and the report URL.
+
+#### The shared branch
+
+The shared branch remains the place to experiment and the default home for new reusable prompts and skills. One rule keeps its output from being lost: an enablement PR cannot merge while it depends on a branch-only prompt, skill or tool unless its PR description links both of these:
+
+- the playbook entries that capture that item's rule knowledge;
+- a promotion PR or tracking issue for its generic tooling.
+
+#### Promotion upstream
+
+- A playbook pattern that is not specific to these specs is proposed to the agent guide in a typespec-azure PR. An agent can draft these on a schedule, and the rule owner reviews them.
+- After the next release, the generator flags the playbook copy as a duplicate, and the playbook entry is reduced to a reference to the pattern id.
+
+### 6.6 Enforcement
+
+**typespec-azure, any PR that adds or changes a rule (blocking, through `pnpm validate:pr`):**
+
+- The agent guide exists and its front matter is valid.
+- At least one pattern has both `violation` and `fix` examples.
+- Level 1 passes for both the guide and the rule doc.
+- Every expectation has an id.
+- `src/rules/*.md` is included in the package `files` list.
+
+**typespec-azure `create-linter-rule` skill:**
+
+- Step 7 also writes the agent guide.
+- Step 10 (external integration) records the diagnostics it observed, as seed data for the playbook.
+
+**azure-rest-api-specs, PRs that change the effective ruleset (blocking).** This is detected by comparing the resolved ruleset between base and head, so rules enabled by upstream defaults are caught too. For each newly active rule:
+
+- a playbook exists;
+- the card is fresh;
+- pattern coverage meets the K2 target;
+- levels 1 and 2 pass;
+- the gate run passes.
+
+As an exception, an ARM approver can apply the `rule-knowledge-waived` label.
+
+**azure-rest-api-specs, PRs that change knowledge, the agents, or package versions (blocking for levels 1 and 2; smoke runs advisory):**
+
+- Cards regenerate cleanly.
+- Level 1 passes for all enabled rules.
+- Smoke runs cover the affected rules.
+
+**azure-rest-api-specs, every spec PR.** The `TypeSpec Suppressions` check is extended, as a warning at first and blocking after the pilot:
+
+- A new or changed `#suppress` of an enabled rule that has a card must use `<Kind> [<pattern>]:` with a pattern from that card.
+- The pattern must agree with the classifier.
+- The PR annotation links to the card.
+- All enabled rules are added to `check-rules.json`; only 2 of the 28 are on it today.
+- **Inherited suppressions.** When the PR adds an API version, the check runs the version-membership tool. It lists every existing `#suppress` on a declaration the compiler projects into the new version, even though the PR leaves that line unchanged. The annotation shows each one with its card's policy for inheritance (decision D1).
+
+**Nightly (not blocking):** rotating gate runs and the post-enablement mining from 6.5. A regression beyond the confidence interval opens an issue.
+
+## 7. Metrics
+
+Targets are proposals for decision in section 9. "Pilot measures" means the pilot establishes the baseline. Each table puts the definition first and the baseline and target second.
+
+### 7.1 Spec correctness
+
+| Metric and definition (source)                                                                                                                                                                                       | Baseline → target                                           |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| **SC1 New-code suppressions.** Suppressions of enabled rules, added by PRs other than enablement PRs, on declarations that are new or that newly appear in a version. (Suppressions report joined with a compiler pass over versions per declaration) | Not measured → 0 without ARM approval                       |
+| **SC2 Version inheritance.** API versions added where a back-compat suppression covers a declaration present in the new version. (Same compiler pass)                                                                | Not measured; 179 services exposed → every instance reviewed |
+| **SC3 Reason quality.** Share of suppressions of enabled rules whose reason carries a valid pattern id that agrees with the classifier. Reported for two populations: the rollout cohort (the 28 explicitly enabled rules) and the effective ruleset (every rule the specs ruleset enables, including upstream rules). (Corpus scan) | Cohort: 0% of 10,065; effective: pilot measures → 100% of new suppressions |
+| **SC4 Legacy debt.** Suppressions per enabled rule, for the same two populations. (Weekly corpus scan)                                                                                                                | Cohort: 10,065; effective: pilot measures → not increasing outside enablement |
+| **SC5 Lint-caused CI failures.** Share of spec PRs whose `TypeSpec Validation` check fails because of a linter diagnostic, by rule, and commits until the check is green. (Check logs)                                | Not measured → falling quarter over quarter                 |
+| **SC6 Unintended contract change.** PRs whose lint fixes change the OpenAPI output for a published version without a breaking-change approval label. (OpenAPI diff in CI)                                             | Not measured → 0                                            |
+
+### 7.2 Knowledge coverage and freshness
+
+| Metric and definition (source)                                                                                                                                         | Baseline → target                            |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- |
+| **K1 Rule coverage.** Enabled rules that have a card, at least one authoring case and at least one reviewer case per pattern, for the rollout cohort and for the effective ruleset. (Generator and evaluation inventory) | Cohort: 0 of 28 → 28 of 28; effective: 0 → all; new rules at enablement |
+| **K2 Pattern coverage.** Share of a rule's diagnostics and suppressions that the classifier assigns to a pattern. (Classifier)                                           | 0% → at least 90% at enablement              |
+| **K3 Capture lag.** Days from enablement to playbook entry, and releases from a playbook pattern to its promotion upstream. (Git history)                                | Never captured → 0 days; at most 1 release   |
+| **K4 Knowledge-gap issues.** Open `rule-knowledge-gap` issues and the median time to close them. (Issues)                                                                | n/a → tracked; median under 30 days          |
+
+### 7.3 Agent effectiveness
+
+| Metric and definition (source)                                                                                                                                                                                                    | Baseline → target                                                      |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| **AE1 Fix rate.** Pass rate of authoring cases per pattern, with the full card. (Vally `results.jsonl`)                                                                                                                         | Pilot measures → at least 18 of 20 per pattern                         |
+| **AE2 Lift.** Full card minus no card, and full card minus guide only. (Card variants)                                                                                                                                           | Pilot measures → positive wherever the no-card pass rate is below 0.9  |
+| **AE3 Held-out gap.** Pass rate on doc-derived cases minus pass rate on held-out cases. (Vally)                                                                                                                                  | Pilot measures → at most 15 points                                     |
+| **AE4 Reviewer recall.** Share of expected findings matched by location, rule and pattern, reported separately for raw and critic-surviving findings. (Vally, expected-findings files) | No cases → at least 0.8 surviving                                      |
+| **AE5 Reviewer specificity.** Share of true-negative cases with no finding for the rule. (Vally)                                                                                                                                 | No cases → at least 0.9                                                |
+| **AE6 Consultation.** Share of trials with a collected rule id in which the card was read. (Tool-call log; reported, not scored)                                                                                                 | 0% (no cards) → at least 0.9                                           |
+| **AE7 Production agreement.** For posted reviewer comments carrying a carded rule id, the share whose thread ends in an author change rather than a dismissal. (Reviewer comment telemetry markers and thread state)               | Not measured → tracked; disagreements open knowledge-gap issues        |
+
+### 7.4 Agent efficiency
+
+| Metric and definition (source)                                                                                                                                  | Baseline → target                                         |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| **EF1 Cost per trial and per success.** Per trial: the median turns, tool calls, tokens and wall time over all trials, failures included. Per success: the total of each across all trials divided by the number of passing trials. (Copilot SDK session events) | Not reported by any suite → no regression above 10% with cards |
+| **EF2 Compile iterations.** Compile runs until the first clean `--warn-as-error` compile, with timeouts counted as failures. (Tool-call log)                    | Pilot measures → full-card variant lower than no-card     |
+| **EF3 Context cost.** Bytes of cards read per trial. (Tool-call log)                                                                                             | 0 → median under 16 KB                                    |
+| **EF4 Evaluation cost.** Agent-hours per rule per gate run and per night. (Pipeline)                                                                             | 0 → within the D4 budget                                  |
+
+### 7.5 Tracking
+
+- **Records.** Each run appends one record per trial with these fields: run id, date, agent, suite, case, pattern, rule, variant, model, skill commit, card commit, package version, outcome per grader, cards read, bytes read, turns, tool calls, tokens, duration, and pass/fail. A weekly corpus job appends SC1–SC6 and K1–K3.
+- **Storage.** Raw `results.jsonl` files and session logs are kept as pipeline artifacts for 90 days. The records go to the metrics store chosen under D5.
+- **Reporting.** A weekly report goes to a pinned tracking issue, with one narrow table per category and links to per-rule detail. It flags any metric that regresses beyond its confidence interval.
+- **Ownership.** The ARM team owns the report; EngSys owns the pipeline.
+
+## 8. Rollout
+
+1. **typespec-azure.**
+   - Publish `src/rules/*.md`.
+   - Add the level 1 harness.
+   - Write agent guides for the two pilot rules.
+2. **azure-rest-api-specs.**
+   - Add the generator, cards, playbooks and a minimal classifier for the two pilot rules. Fixtures come from Appendix A items 4, 5, 9 and 10.
+   - Publish the corpus-count script.
+3. **Prove one end-to-end case per agent before anything else:**
+   - authoring `fix-new`;
+   - reviewer `plain-violation`, with the critic enabled, running in the real workflow;
+   - pinned to the Vally version the suite already uses.
+4. **Agent edits:** make the changes in section 6.3.
+5. **Evaluations.**
+   - Add the remaining cases for the pilot rules, with all three variants.
+   - Wire a CI pipeline for smoke runs, gate runs and the nightly rotation.
+   - Publish the first weekly report.
+6. **Decision point.** Continue only if, for the pilot rules:
+   - AE1 passes;
+   - AE5 is at least 0.9;
+   - AE2 is positive for at least one pattern;
+   - EF1 is within budget.
+
+   Otherwise, revise the card format or the loading points first.
+7. **Scale.**
+   - Backfill the other 26 rules, highest SC4 first.
+   - Make the suppression-reason check and the enablement gate blocking.
+   - Update the `create-linter-rule` and enablement skills.
+   - Promote the corpus tools from the shared branch.
+
+## 9. Decisions needed
+
+| Decision (owner)                                                                                                                                         | Proposed default                                                                                              |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| **D1.** Policy when a TypeSpec suppression covers a declaration present in a new API version (G4). (ARM API review)                                       | Flag it for ARM review. Never recommend a change to the OpenAPI output of a published version without explicit authorization. |
+| **D2.** Suppression reason syntax, and whether to retag the 2,324 December suppressions. (ARM API review)                                                 | Required for new suppressions. Retag only the suppressions that the classifier confirms as SDK-only and that carry the misleading reason. 306 is a file-kind upper estimate.            |
+| **D3.** Whether documentation-only changes to the OpenAPI output of a published version are acceptable, for example removing a locale from a link (Appendix A, item 20). (ARM API review) | Undecided. The playbook records the decision.                                                                 |
+| **D4.** Evaluation budget, CI host (GitHub Actions or Azure DevOps), and model credentials. (EngSys and ARM)                                              | Smoke runs per PR, gate runs at enablement, and a nightly rotation; budget set after the pilot.               |
+| **D5.** Where the metrics store and the immutable corpus reports live. (EngSys)                                                                          | Pipeline artifacts plus a weekly issue until a store is chosen.                                               |
+| **D6.** Whether data-plane rules follow the same process. (Data-plane reviewers)                                                                         | Yes, after the ARM pilot.                                                                                     |
+| **D7.** Whether the website renders agent guides. (typespec-azure)                                                                                       | No. Exclude them from `tspd doc`.                                                                             |
+| **D8.** Whether Vally gains argument matching for `tool-calls`, or the harness parses session logs. (Vally maintainers)                                    | Add argument matching to Vally.                                                                               |
+
+## 10. Rigor
+
+### What went wrong in earlier drafts
+
+- **Consumers were not traced.** The drafts said that skills "look up" knowledge, without reading how each agent actually loads it. Tracing shows four things:
+  - The authoring skill picks its knowledge before editing (G1).
+  - The reviewer and critic have no Azure SDK MCP tools (G2).
+  - The reviewer reads instruction files from its local workspace, not from the PR (section 2.1).
+  - The critic accepts only rules it can quote verbatim (section 2.1).
+
+  Each of these invalidates a design that relies on retrieval or on adding text to skills.
+- **Claims were not tied to examples.** "Enablement knowledge is lost" rested on counts of suppressions, not on specific facts and the agent mistakes they would cause.
+- **Abstractions were left undefined.** "Overlay" and "same schema" were named but never specified, and the drafts had no worked example.
+- **There were no metrics, baselines or statistics.**
+- **The independent review graded the wrong thing.** It looked for design flaws, not whether each of your requirements was met with concrete, checkable content. This revision was reviewed against a rubric built from your requirements. That review still found problems, which are now fixed:
+  - The reviewer would not have loaded a card for a violation that has no suppression.
+  - The statistical gate was impossible to pass: 5 of 5 trials gives a Wilson lower bound of 0.57, not 0.6.
+  - Some citations were attributed to the wrong part of the file they cite.
+  - The corpus counts used loose matching.
+
+### Process changes
+
+1. **Requirements traceability.** Number every request and critique, and map each one to the section that satisfies it ([Appendix B](#appendix-b-requirements-traceability)).
+2. **Consumer trace first.** Before designing a mechanism, record each consumer's triggers, tools, sources and trust rules, with line citations. Walk each proposed mechanism through every workflow path, such as the fast path and full review, and validation with and without the MCP tool.
+3. **Specificity test.** Every mechanism must name:
+   - the file it changes;
+   - the trigger that activates it;
+   - the test that proves it works;
+   - the metric that tracks it.
+
+   Every claim needs a pinned link. Every count needs its method.
+4. **Worked example.** Apply the design to one real rule from start to finish, with complete snippets that compile.
+5. **Rubric review, then fact-check.** The reviewer grades each requirement as Met, Partial or Missing, re-derives at least 10 claims from source, and checks every statistical claim by computing it. Publish only when every requirement is Met.
+6. **Measure before setting targets.**
+
+### Information that would improve the prompt
+
+- The decision this document must support, and who makes it.
+- The agents in scope, by file path. "ARM review skill" covers both the `azure-api-review` skill and the `arm-api-reviewer` agent and critic.
+- The sections required: for example metrics with baselines, worked examples, costs, and a pilot.
+- Constraints: evaluation budget, CI host, and acceptable gate strictness.
+- Prior work to build on, for example `TypeSpec Suppressions`, Vally, and `agentic-doc-refinement`.
+
+## Appendix A: knowledge lost from the nine December enablements
+
+Legend:
+
+- **Doc:** in the human rule doc.
+- **Agents:** in any in-scope skill, agent or instruction file.
+- **Values:** Y means stated; P means only the general principle; N means absent.
+
+| Knowledge (rule: fact, source)                                                                                                                                                                                                                                                                                                 | Doc | Agents |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --- | ------ |
+| 1. `no-unsafe-patch-body-properties`: 1,006 of 1,016 suppressions are on legacy PATCH bodies in 119 services, and they carry forward to new versions. [#49034](https://github.com/Azure/azure-rest-api-specs/pull/49034/files)                                                                                                    | N   | P      |
+| 2. `no-unsafe-patch-body-properties`: read-only and create-only fields are filtered out before the check; whether ARM requires them is still open; 46 read-only keys next to `$ref` are unresolved. [report L70-80](https://github.com/msyyc/typespec-azure/blob/evidence/pr5294-patch-body-migration/migration-evidence/tasks/pr5294/migration.md?plain=1#L70-L80) | N   | N      |
+| 3. `no-unsafe-patch-body-properties`: one diagnostic per property (1,422, against 981 in Swagger); a diagnostic per model was proposed. [r4958119025](https://github.com/Azure/azure-rest-api-specs/pull/49034#discussion_r4958119025)                                                                                         | N   | N      |
+| 4. `list-response-envelope`: a suppression on a shared list model silences all of its operations; suppress per operation. [r4971963179](https://github.com/Azure/azure-rest-api-specs/pull/48837#discussion_r4971963179)                                                                                                       | N   | N      |
+| 5. `list-response-envelope`: Compute `InstanceView` GETs are flagged as lists by mistake. [report L78-82](https://github.com/MaryGao/typespec-azure-paging/blob/migration-evidence/list-response-envelope-5940/migration-evidence/tasks/list-response-envelope-5940/migration.md?plain=1#L78-L82)                            | N   | N      |
+| 6. `list-response-envelope`: Swagger ignored an inherited `nextLink`, producing 28 false positives that only Swagger reported. [report L68-73](https://github.com/MaryGao/typespec-azure-paging/blob/migration-evidence/list-response-envelope-5940/migration-evidence/tasks/list-response-envelope-5940/migration.md?plain=1#L68-L73) | Y   | N      |
+| 7. `list-response-envelope`: Swagger accepted `nextLinkName: null` and lists with only `value`; TypeSpec requires `@nextLink`. [report L56-59](https://github.com/MaryGao/typespec-azure-paging/blob/migration-evidence/list-response-envelope-5940/migration-evidence/tasks/list-response-envelope-5940/migration.md?plain=1#L56-L59) | P   | P      |
+| 8. `list-response-envelope`: TypeSpec also checks `@list` POST operations and operations not named `_List`. [report L83-86](https://github.com/MaryGao/typespec-azure-paging/blob/migration-evidence/list-response-envelope-5940/migration-evidence/tasks/list-response-envelope-5940/migration.md?plain=1#L83-L86)        | Y   | N      |
+| 9. `missing-error-response`: 308 of 486 suppressions are in SDK-only files (`client.tsp`, `back-compatible.tsp`; a file-kind proxy that awaits semantic classification); 306 of those use a misleading reason. [report L44](https://github.com/MaryGao/typespec-azure-paging/blob/migration-evidence/default-response-6015-6017/migration-evidence/default-response-6015-6017/migration.md?plain=1#L44)             | N   | N      |
+| 10. `missing-error-response`: a status-specific or ranged `@error` is not the fallback. [report L29](https://github.com/MaryGao/typespec-azure-paging/blob/migration-evidence/default-response-6015-6017/migration-evidence/default-response-6015-6017/migration.md?plain=1#L29)                                             | P   | P      |
+| 11. `missing-error-response`: the Spectral check `MissingDefaultResponse` never fired, yet the coverage map lists R4010 as covered. [report L42](https://github.com/MaryGao/typespec-azure-paging/blob/migration-evidence/default-response-6015-6017/migration-evidence/default-response-6015-6017/migration.md?plain=1#L42) | N   | N      |
+| 12. `require-error-decorator`: reasons must name the preserved status code and model; the PR merged with generic reasons over blocking comments. [r4956935423](https://github.com/Azure/azure-rest-api-specs/pull/48833#discussion_r4956935423)                                                                                | N   | P      |
+| 13. `require-error-decorator`: fires only in TypeSpec on `client.tsp` and C#-only operations, and on GET/404 under `x-ms-paths`; only HEAD/404 is exempt. [report L77-83](https://github.com/MaryGao/typespec-azure-paging/blob/migration-evidence/missing-xms-error-response-6014/migration-evidence/tasks/missing-xms-error-response-6014/migration.md?plain=1#L77-L83) | P   | N      |
+| 14. `use-standard-resource-path`: paths it cannot resolve and `@action` operations are not checked; a sample found 0 violations, but enablement needed 144 suppressions. [report L36](https://github.com/Azure/typespec-azure/blob/migration-evidence/resource-path-validation/migration-evidence/tasks/resource-path-validation/migration.md?plain=1#L36) | N   | N      |
+| 15. `use-standard-resource-path`: 98 of 102 Swagger findings were false positives about provider-name casing. [report L31-38](https://github.com/Azure/typespec-azure/blob/migration-evidence/resource-path-validation/migration-evidence/tasks/resource-path-validation/migration.md?plain=1#L31-L38)                     | P   | N      |
+| 16. `resource-envelope-schema`: Microsoft.Network publishes a mutable `id` (93 suppressions), and the sample excluded Network. [r4956939377](https://github.com/Azure/azure-rest-api-specs/pull/49028#discussion_r4956939377)                                                                                                    | P   | N      |
+| 17. `resource-envelope-schema`: all 74 Swagger `RequiredPropertiesMissingInResourceModel` findings were false positives. [report L13-28](https://github.com/MaryGao/typespec-azure-paging/blob/migration-evidence/resource-properties-validation-6164/migration-evidence/tasks/resource-properties-validation-6164/migration.md?plain=1#L13-L28) | N   | N      |
+| 18. `no-localized-doc-links`: the Swagger rule `docLinkLocale` found nothing in 16,237 documents, despite 1,666 localized descriptions. [report L14-37](https://github.com/MaryGao/typespec-azure-paging/blob/migration-evidence/doc-link-locale-6054/migration-evidence/tasks/docLinkLocale/migration.md?plain=1#L14-L37) | N   | N      |
+| 19. `no-localized-doc-links`: it matches only `docs.microsoft.com/xx-xx/azure/` and misses `learn.microsoft.com/en-us`. [rule L12](https://github.com/Azure/typespec-azure/blob/b226c2e682e94aff877628c2ac99251c9aa8a5c0/packages/typespec-azure-core/src/rules/no-localized-doc-links.ts#L12)                              | P   | N      |
+| 20. `no-localized-doc-links`: 51 documentation-only fixes were suppressed "to avoid emitted OpenAPI diffs", which conflicts with the rule doc. [#49029](https://github.com/Azure/azure-rest-api-specs/pull/49029/files)                                                                                                          | N   | N      |
+| 21. `no-get-lro`: detects only the `Legacy.markAsLro` marker; raw extensions pass. [report L51-71](https://github.com/msyyc/typespec-azure/blob/evidence/get-operation-must-not-be-long-running/migration-evidence/tasks/get-operation-lro-1/migration.md?plain=1#L51-L71)                                                     | Y   | N      |
+| 22. `private-link-resource-schema`: four legacy shapes are legitimate (AKS, Automation, DPS, IoTHub). [#49027](https://github.com/Azure/azure-rest-api-specs/pull/49027/files)                                                                                                                                                  | N   | P      |
+| 23. `private-link-resource-schema`: single-item `/privateLinkResources/{name}` paths, and 10 GETs outside standard resource ownership, are not checked. [report L49-56](https://github.com/MaryGao/lint-migration-skills/blob/main/migration-evidence/tasks/private-link-resource-schema-6354/migration.md?plain=1#L49-L56) | P   | N      |
+| 24. All rules: corpus reports skip projects that contain only client customizations, yet 312 of the 2,324 suppressions are in `client.tsp` or `back-compatible.tsp`. [Report_20261106 L21-29](https://github.com/markcowl/azure-rest-api-specs/blob/59e16c42bb15e830d4c7cffc126a2ef2beae0b81/documentation/typespec-arm-resource-data/Report_20261106/README.md?plain=1#L21-L29) | n/a | N      |
+
+## Appendix B: requirements traceability
+
+| Requirement                                                                     | Where addressed                                                                                                                   |
+| ------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| Evaluate the proposal with evidence                                             | [Section 3](#3-evaluation-of-the-original-proposal)                                                                               |
+| Alternatives with evidence-based pros and cons                                  | [Section 4](#4-alternatives)                                                                                                      |
+| A recommendation                                                                | [Section 5](#5-recommendation)                                                                                                    |
+| Automate and enforce knowledge creation and validation as part of rule creation | Sections [6.4](#64-evaluation-proving-agents-apply-the-knowledge) and [6.6](#66-enforcement)                                      |
+| Capture knowledge learned during enablement and later fixes                     | [Section 6.5](#65-capturing-knowledge-from-enablement-and-corpus-analysis)                                                        |
+| Keep shared-branch prompts, skills and analysis                                 | Section 6.5 (the shared-branch rule and corpus analysis)                                                                          |
+| Human and AI documents, as both knowledge and evaluation sources                | Sections [6.1](#61-the-documents) and 6.2 (the human doc's examples are compiled), and 6.4 (the `human-doc` case)                 |
+| How the authoring skill and ARM review agents pick up the knowledge             | Sections [2.1](#21-how-each-agent-gets-knowledge-today) and [6.3](#63-how-each-agent-loads-the-card)                              |
+| How to evaluate whether agents apply the knowledge                              | Section 6.4, levels 3 and 4                                                                                                       |
+| Specific examples of missed knowledge                                           | [Section 2.3](#23-what-knowledge-is-lost-specific-examples) and Appendix A                                                        |
+| Define the overlay: contents, use, and evaluation of its effect                 | Section 6.1 (spec playbook, worked example); 6.3 (loading); 6.4 (playbook lift from guide-only against full card; held-out cases) |
+| Quantified metrics: definition, measurement and tracking                        | [Section 7](#7-metrics) and section 2.4                                                                                           |
+| Replace "same schema" with real differences and examples                        | Sections 6.1 and [6.2](#62-what-the-documents-actually-share)                                                                     |
+| Rigor, open questions, and what the prompt should include                       | Sections [9](#9-decisions-needed) and [10](#10-rigor)                                                                             |
