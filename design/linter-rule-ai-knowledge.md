@@ -575,8 +575,40 @@ Every change below is a named edit to a file the agent already loads, made at th
 
 #### Knowledge service (secondary)
 
-- Add the cards folder to the specs entry in [knowledge-config.json](https://github.com/Azure/azure-sdk-tools/blob/main/tools/sdk-ai-bots/azure-sdk-qa-bot-knowledge-sync/config/knowledge-config.json).
-- Add the rule docs to its typespec-azure entry.
+**What it is.** The Azure SDK knowledge service is a hosted retrieval service in azure-sdk-tools (`tools/sdk-ai-bots`). It has three parts:
+
+- **Sync.** A WebJob runs daily at 02:00 UTC ([README#L112](https://github.com/Azure/azure-sdk-tools/blob/7ddf2a51c95b5c16bc374c2221bfb93c8242925d/tools/sdk-ai-bots/azure-sdk-qa-bot-knowledge-sync/README.md#L112)). It clones the `main` branch of each repository listed in [knowledge-config.json](https://github.com/Azure/azure-sdk-tools/blob/7ddf2a51c95b5c16bc374c2221bfb93c8242925d/tools/sdk-ai-bots/azure-sdk-qa-bot-knowledge-sync/config/knowledge-config.json), uploads the listed paths to Blob Storage, and updates Azure AI Search indexes. Each path entry has a `folder` value, which becomes the _source name_.
+- **Sources and tenants.** The backend registers each source name with a description and a `base_url` that is used to build citation links ([tenant_config.py#L100-L126](https://github.com/Azure/azure-sdk-tools/blob/7ddf2a51c95b5c16bc374c2221bfb93c8242925d/tools/sdk-ai-bots/azure-sdk-qa-bot-agent/config/tenant_config.py#L100-L126), [knowledge.py#L38-L49](https://github.com/Azure/azure-sdk-tools/blob/7ddf2a51c95b5c16bc374c2221bfb93c8242925d/tools/sdk-ai-bots/azure-sdk-qa-bot-agent/models/knowledge.py#L38-L49)). Each _tenant_ searches only the sources listed for it. The `azure_typespec_authoring` tenant lists 12 sources, including `typespec_azure_docs` and `azure_rest_api_specs_docs` ([#L410-L423](https://github.com/Azure/azure-sdk-tools/blob/7ddf2a51c95b5c16bc374c2221bfb93c8242925d/tools/sdk-ai-bots/azure-sdk-qa-bot-agent/config/tenant_config.py#L410-L423), [#L605-L616](https://github.com/Azure/azure-sdk-tools/blob/7ddf2a51c95b5c16bc374c2221bfb93c8242925d/tools/sdk-ai-bots/azure-sdk-qa-bot-agent/config/tenant_config.py#L605-L616)).
+- **API.** `POST /knowledge/retrieve` returns matching chunks with their source and link ([server.py#L436-L449](https://github.com/Azure/azure-sdk-tools/blob/7ddf2a51c95b5c16bc374c2221bfb93c8242925d/tools/sdk-ai-bots/azure-sdk-qa-bot-agent/server.py#L436-L449)).
+
+**Who consumes it.**
+
+- **The authoring skill, through MCP.** `azsdk_typespec_retrieve_knowledge` (azsdk CLI) posts the agent's query to `/knowledge/retrieve` with tenant `azure_typespec_authoring`, quick search mode and wiki search enabled ([TypeSpecAuthoringTool.cs#L276-L286](https://github.com/Azure/azure-sdk-tools/blob/7ddf2a51c95b5c16bc374c2221bfb93c8242925d/tools/azsdk-cli/Azure.Sdk.Tools.Cli/Tools/TypeSpec/TypeSpecAuthoringTool.cs#L276-L286), [AzureSdkKnowledgeBaseService.cs#L151](https://github.com/Azure/azure-sdk-tools/blob/7ddf2a51c95b5c16bc374c2221bfb93c8242925d/tools/azsdk-cli/Azure.Sdk.Tools.Cli/Services/AzureSdkKnowledgeBaseService.cs#L151)). `azsdk_typespec_generate_authoring_plan` uses the same tenant through the completion endpoint. The skill calls retrieval only on its "uncovered topic" route (G2).
+- **The Q&A bot tenants,** for example the TypeSpec channel and API Spec Review tenants. They use the same index, but not through the skills.
+- **Not the review agents.** The ARM reviewer and critic have no Azure SDK MCP tools (G2).
+
+**Limits that keep it secondary.**
+
+- It indexes `main`, not the package version a spec has installed. A card or rule doc there can describe behavior that has not shipped, or that has already changed.
+- Its results depend on search ranking, so a rule's guidance can be missed even when it is indexed.
+- The author evaluation suite runs against the live service, so its results depend on the index on the day of the run.
+
+**Changes this proposal makes.** These are two pull requests to azure-sdk-tools, plus one setting for evaluations.
+
+1. **Rule cards (azure-rest-api-specs), knowledge-config only.**
+   - Add the cards folder as a path under the existing azure-rest-api-specs entry, with `folder: azure_rest_api_specs_docs` and `relativeByRepoPath: true`, matching the existing entries there.
+   - That source is already searched by the authoring and API Spec Review tenants. Its `base_url` is the GitHub `blob/main` URL, so citations resolve to the committed card.
+   - Also edit that source's description in `tenant_config.py` to mention TypeSpec linter rule cards (fixes, wrong fixes, suppression policy). Source descriptions tell the agent when to search a source ([#L117](https://github.com/Azure/azure-sdk-tools/blob/7ddf2a51c95b5c16bc374c2221bfb93c8242925d/tools/sdk-ai-bots/azure-sdk-qa-bot-agent/config/tenant_config.py#L117)).
+2. **Rule docs and agent guides (typespec-azure): a new source.**
+   - Today 143 rule-doc files live in three packages: 48 in `typespec-azure-core`, 79 in `typespec-azure-resource-manager` and 16 in `typespec-client-generator-core`. Each sync entry indexes one directory, so this needs one entry per package.
+   - The entries cannot reuse `typespec_azure_docs`. That source builds links from the website `base_url`, and the agent guides (`<rule>.ai.md`) are not published on the website, so their citations would break.
+   - Instead, add a source `typespec_azure_rule_docs` with `base_url` set to the typespec-azure GitHub `blob/main/` URL and `relativeByRepoPath: true`. Register it in `tenant_config.py`, and add it to the `azure_typespec_authoring` and TypeSpec channel tenants.
+3. **Evaluations.**
+   - Each author-suite run records the knowledge sync date it ran against.
+   - The ablation in 6.4 adds a variant with the retrieval tool disabled, so that card lift (AE2) is measured separately from retrieval.
+   - A drop in AE1 with the retrieval tool enabled but not without it points to the index, not the cards.
+
+None of these changes is required for the primary path. The committed cards still reach both the authoring skill and the review agents without the knowledge service.
 
 #### Why commit cards, and what they cost in context
 
