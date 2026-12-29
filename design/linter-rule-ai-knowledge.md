@@ -32,7 +32,7 @@ Recommendation:
 4. **Enforce at three points** ([section 6.6](#66-enforcement)):
    - at rule creation in typespec-azure;
    - at enablement in azure-rest-api-specs;
-   - on every spec PR, through the existing `TypeSpec Suppressions` check.
+   - on every spec PR, by extending the existing `TypeSpec Suppressions` check. It gains structured, pattern-tagged suppression reasons, which go from guided to warned to required ([section 6.7](#67-structured-suppression-reasons)), and reporting of suppressions that a new API version inherits.
 5. **Track metrics against measured baselines** for spec correctness, knowledge coverage, agent effectiveness and agent efficiency ([section 7](#7-metrics)).
 6. **Pilot with two rules,** `missing-error-response` and `list-response-envelope`, and prove one complete evaluation per agent before making any gate blocking ([section 8](#8-rollout)).
 
@@ -46,7 +46,7 @@ Recommendation:
 6. [Design](#6-design)
 7. [Metrics](#7-metrics)
 8. [Rollout](#8-rollout)
-9. [Decisions needed](#9-decisions-needed)
+9. [Decisions](#9-decisions)
 10. [Rigor](#10-rigor)
 11. [Appendix A: knowledge lost from the nine December enablements](#appendix-a-knowledge-lost-from-the-nine-december-enablements)
 12. [Appendix B: requirements traceability](#appendix-b-requirements-traceability)
@@ -93,17 +93,31 @@ These gaps decide the design:
   - The reviewer's hand-maintained table of anti-patterns for frequent lint rules covers only Swagger suppressions removed from `readme.md` ([L925-L937](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/.github/agents/arm-api-reviewer.agent.md#L925-L937)).
   - The critic fails any finding whose rule text it cannot quote from an accepted source, so findings about TypeSpec rules have nothing to cite.
 - **G4. TypeSpec suppressions silently carry into new API versions.**
-  - The review criteria cover `readme.md` and `suppressions.yaml` suppressions ([suppression-review-criteria.md](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/.github/skills/azure-api-review/references/suppression-review-criteria.md)). Those are scoped to one API-version tag.
+  - The review criteria cover `readme.md` and `suppressions.yaml` suppressions ([suppression-review-criteria.md](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/.github/skills/azure-api-review/references/suppression-review-criteria.md)). Those are scoped to API versions: by README tag blocks, or by `suppressions.yaml` path globs that name version folders.
   - A TypeSpec `#suppress` sits on a declaration that every API version containing it shares. When a version is added, existing suppressions cover it without anyone re-justifying them.
+  - The `TypeSpec Suppressions` check (G6) does not close this gap:
+    - It identifies a suppression by project, source kind, rule and structural anchor ([analyze.ts#L22-L29](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/eng/tools/typespec-suppressions/src/analyze.ts#L22-L29)).
+    - It reports a suppression only when its identity is new or its reason changed ([analyze.ts#L321-L330](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/eng/tools/typespec-suppressions/src/analyze.ts#L321-L330)).
+    - A new API version that reuses a suppressed declaration leaves the suppression's identity and reason unchanged, so the check classifies it as "unchanged" and reports nothing.
   - 1,639 files in 179 services carry back-compat suppressions.
 - **G5. Agents cannot read the rule doc for the installed version.**
   - Each rule points to its doc through the compiler's `docs` field (`fileRef.fromPackageRoot("src/rules/<rule>.md")`, added in [microsoft/typespec#11221](https://github.com/microsoft/typespec/pull/11221)).
   - The packages do not publish those files ([package.json#L54-L59](https://github.com/Azure/typespec-azure/blob/b226c2e682e94aff877628c2ac99251c9aa8a5c0/packages/typespec-azure-resource-manager/package.json#L54-L59)).
   - The diagnostic URL points to the website, which documents the latest release, not the version installed in the specs repo.
-- **G6. An existing CI check already provides the right hook.**
-  - The `TypeSpec Suppressions` check diffs `#suppress` directives between base and head and annotates the PR ([README](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/eng/tools/typespec-suppressions/README.md)).
-  - It loads rule metadata from the installed packages' `$linter.rules` ([rule-metadata.ts#L57-L66](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/eng/tools/typespec-suppressions/src/rule-metadata.ts#L57-L66)).
-  - Only 2 of the 28 rules (`no-get-lro` and `private-link-resource-schema`) are on its list of rules whose suppressions need approval ([check-rules.json](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/eng/tools/typespec-suppressions/check-rules.json)).
+- **G6. The existing `TypeSpec Suppressions` check is the right hook, but today it checks presence, not content.** What it does today:
+
+  | Aspect                          | Behavior today (evidence)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+  | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | What it reports                 | Each inline `#suppress` and each `linter.disable` entry that is new, changed (same identity, different reason) or removed, in the projects the PR touches. In CI the summary comment and inline annotations show only rules listed in `check-rules.json`; findings for every other rule appear only in the JSON artifact ([index.ts#L62-L91]((https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/eng/tools/typespec-suppressions/README.md); [analyze.ts#L300-L345](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/eng/tools/typespec-suppressions/src/analyze.ts#L300-L345))                                                                                                                                                                                                                                                                                                                                                                      |
+  | What blocks                     | The check fails only for new or changed suppressions of rules listed in `check-rules.json` ([analyze.ts#L87](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/eng/tools/typespec-suppressions/src/analyze.ts#L87); [index.ts#L64](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/eng/tools/typespec-suppressions/src/index.ts#L64), [#L94](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/eng/tools/typespec-suppressions/src/index.ts#L94); [workflow#L118-L126](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/.github/workflows/typespec-suppressions-code.yaml#L118-L126)). That list has 46 rules, of which 2 are among the 28 (`no-get-lro`, `private-link-resource-schema`) ([check-rules.json](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/eng/tools/typespec-suppressions/check-rules.json)). |
+  | How it is cleared               | Remove the suppression, or have an ARM reviewer (or a data-plane reviewer) apply `typespec-suppressions-approved` after reading each justification ([ci-fix.md#L406-L413](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/documentation/ci-fix.md#L406-L413)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+  | What it checks about the reason | Only whether the reason text changed ([analyze.ts#L326](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/eng/tools/typespec-suppressions/src/analyze.ts#L326)). The reason is the directive's free-text message ([extract.ts#L93](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/eng/tools/typespec-suppressions/src/extract.ts#L93)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+  | Output an agent can consume     | A JSON report with every suppression and its rule, file, line, anchor and reason, uploaded as the `typespec-suppressions-report.json` artifact ([workflow#L138-L145](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/.github/workflows/typespec-suppressions-code.yaml#L138-L145)). It also loads rule metadata from the installed packages ([rule-metadata.ts#L57-L73](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/eng/tools/typespec-suppressions/src/rule-metadata.ts#L57-L73)).                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+
+  Consequences for this design:
+  - A `Back compat:` suppression copied onto a new declaration (the `copy-hazard` case) gets a new anchor, so the analyzer classifies it as new. For 26 of the 28 rules it appears only in the JSON artifact: no annotation, no summary entry, no block. For the 2 gated rules, `Summarize Checks` adds `typespec-suppressions-review-required`, and merging needs `typespec-suppressions-approved` ([labelling.ts#L1185-L1196](
+  - An inherited suppression (G4) is not reported at all.
+  - The reviewer can take rule ids for added or changed suppressions from the check's JSON report rather than re-parsing the diff (6.3).
 
 ### 2.2 How these agents are evaluated today
 
@@ -514,7 +528,7 @@ The previous draft claimed the documents shared "the same schema". That claim wa
    - CI rejects a playbook section whose content duplicates a guide pattern.
 3. **Tagged examples.** Code blocks use the info string `tsp <role> pattern=<id>`, where the role is `violation`, `fix`, `wrong-fix` or `back-compat-ok`. The rule doc's untagged examples are recognized by their headings: blocks under `## ❌ Incorrect` are treated as `violation`, and blocks under `## ✅ Correct` as `fix`. One harness compiles them all.
 4. **Expectations.** Each takes the form `<ID>: MUST …` or `<ID>: MUST NOT …`. Every id must be referenced by at least one grader, and CI lists any expectation that no grader references.
-5. **Suppression reasons.** The syntax is `<Kind> [<pattern id>]: <specific justification>`. The playbook defines the kinds and templates, and the `TypeSpec Suppressions` check validates the syntax.
+5. **Suppression reasons.** The syntax is `<Kind> [<pattern id>]: <specific justification>`. The card defines the pattern ids and templates. Section 6.7 defines the kinds, what "required" means, and how the `TypeSpec Suppressions` check enforces it.
 
 ### 6.3 How each agent loads the card
 
@@ -538,7 +552,7 @@ Every change below is a named edit to a file the agent already loads, made at th
 #### ARM reviewer
 
 1. **Add a TypeSpec rule-dispatch step to the agent file, run in Step 4 of the full review whenever the diff touches `.tsp` files.** It collects rule ids from three sources:
-   1. **Suppression changes:** `#suppress` directives added, changed or removed in the diff, read at the session commit.
+   1. **Suppression changes:** the rule ids of every new, changed and removed suppression, inline or `linter.disable`, from the full diff in the `TypeSpec Suppressions` JSON report. The reviewer reads the full lists, not `checkedSuppressions`, and uses the report only when its `headRevision` equals the session commit and its `baseRevision` equals the merge base of the recorded base and session commits. Otherwise it runs the same analyzer locally (`typespec-suppressions --base <merge-base> --head <session-sha>`), or records "suppression coverage incomplete" in the Summary. This step also runs for PRs that change only `tspconfig.yaml`.
    2. **Diagnostics.** This source depends on a new artifact. TypeSpec Validation would publish a structured diagnostics file containing the analyzed commit, and for each diagnostic its rule id, file and source range. Today's check annotation names only the failing project ([run-projects.ts#L198-L212](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/eng/tools/typespec-validation/src/run-projects.ts#L198-L212)). Validation runs on the PR merge checkout ([typespec-validation.yaml#L19-L32](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/.github/workflows/typespec-validation.yaml#L19-L32)), so the reviewer may use the file only when its analyzed head commit equals the session commit. Otherwise, whatever the check's status, the reviewer compiles the changed projects at the session commit when the workspace allows it, or records "lint state unknown" in the Summary.
    3. **Version membership:** for each API version the PR adds, the output of the version-membership tool. It lists suppressed declarations projected into that version.
 2. **Read cards at the PR's base commit.**
@@ -599,6 +613,11 @@ Evaluation runs at four levels:
   - Authoring cases invoke the skill without naming the card.
   - Reviewer cases give the agent a PR fixture (base files, head files and check state) and ask for a review. They do not tell it which analysis to run, which is different from the existing reviewer fixtures.
 - Scores come only from outcome graders.
+- **"Unchanged" OpenAPI output** means unchanged after normalizing documentation-only text. Under decision D3, documentation-only changes to published versions are allowed.
+  - Normalization replaces string values only at allowlisted OpenAPI Object locations: `info.title` and `info.description`; operation `summary` and `description`; `externalDocs.description` and `url`; parameter and response `description`; Schema Object `title` and `description` keywords; and `x-ms-summary`.
+  - A property _named_ `description` under a schema's `properties` is structural and is never normalized.
+  - Adding or removing a field is always a change; only the text of a field that exists on both sides is normalized.
+  - The baseline is the checked-in OpenAPI JSON for each published version at the PR's merge base.
 
 Authoring cases (for each pattern, where applicable):
 
@@ -706,7 +725,7 @@ Anything that matches no pattern opens a `rule-knowledge-gap` issue that propose
   - pattern detectors written as small compiler-API functions in each playbook folder.
 - **Include projects that contain only client customizations** (Appendix A, item 24).
 - **Add a version-membership tool.** It uses the compiler's versioning projection (`@added`, `@removed`, `@renamedFrom`, `@madeOptional` and similar decorators) to list, for each API version, the declarations present in it and the `#suppress` directives on each. The authoring skill, the reviewer dispatch, and metrics SC1 and SC2 all use this tool, so they agree on which declarations a new version inherits.
-- **Publish full reports as immutable artifacts** in the location chosen under D5. The playbook stores only the snapshot and the report URL.
+- **Publish full reports** as pipeline artifacts, and post their summary tables in the weekly tracking issue (D5). The playbook stores the snapshot (counts, commit and method) and links to the issue comment, which does not expire. Durable storage for full reports that outlives the 90-day artifact retention is an open part of D5.
 
 #### The shared branch
 
@@ -751,15 +770,91 @@ As an exception, an ARM approver can apply the `rule-knowledge-waived` label.
 - Level 1 passes for all enabled rules.
 - Smoke runs cover the affected rules.
 
-**azure-rest-api-specs, every spec PR.** The `TypeSpec Suppressions` check is extended, as a warning at first and blocking after the pilot:
+**azure-rest-api-specs, every spec PR: extend the existing `TypeSpec Suppressions` check.** The check keeps its current behavior and adds the three behaviors below. Each runs in warning mode during the pilot and becomes blocking under the promotion criteria in 6.7. There is no new label: the existing `typespec-suppressions-review-required` / `typespec-suppressions-approved` pair carries every new failure mode.
 
-- A new or changed `#suppress` of an enabled rule that has a card must use `<Kind> [<pattern>]:` with a pattern from that card.
-- The pattern must agree with the classifier.
-- The PR annotation links to the card.
-- All enabled rules are added to `check-rules.json`; only 2 of the 28 are on it today.
-- **Inherited suppressions.** When the PR adds an API version, the check runs the version-membership tool. It lists every existing `#suppress` on a declaration the compiler projects into the new version, even though the PR leaves that line unchanged. The annotation shows each one with its card's policy for inheritance (decision D1).
+| Situation                                                                                   | Today (G6)                                                                                                | Added behavior                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| New or changed `#suppress` of a rule with a card, copied or written by hand (`copy-hazard`) | Gated only if the rule is in `check-rules.json` (2 of 28). Otherwise it appears only in the JSON artifact | Validate the structured reason (6.7). The annotation links the card section for the pattern, so the approver sees its policy. At enablement, the rule is proposed for `check-rules.json`, and ARM decides per rule.                                                                                                                                                                                                                                              |
+| Existing suppression on a declaration that an API version added by this PR contains (G4)    | Not reported; classified "unchanged"                                                                      | New **inherited** category (detection below). Each finding is annotated with the card's inheritance policy. It requires approval only when that policy is `re-justify`, for example `no-unsafe-patch-body-properties`, where new non-patchable properties hide under an old suppression, and only after its own promotion criterion (6.7) is met. Otherwise it is informational. Documentation-only edits (D3) are never inherited findings. This implements D1. |
+| Retrofit: reason change that only inserts a tag                                             | Reported as "changed"; gated if the rule is listed                                                        | New **retagged** category, exempt from approval only when a mechanical check passes: the new reason equals `<Kind> [<ID>]: ` followed by the old reason, verbatim after whitespace normalization; the kind matches any kind the old reason already stated (`Back compat:` must stay `Back compat`); and the pattern agrees with the classifier. Any other text change, including correcting a misleading reason, stays "changed" and goes through normal review. |
+
+**Detecting added API versions.** The tool compiles the affected project at the merge base and at the head, using the same compile that TypeSpec Validation runs. It resolves the service's `@versioned` enum through the versioning library, whatever the enum is named; some specs use `ApiVersion` rather than `Versions`. It then compares the version values between base and head. For each added version, the version-membership tool (6.5) projects the program and maps each suppression from its original syntax node to the projected declaration. If projection fails, the summary says "inherited: unknown", which never blocks. A rule without a card is listed as "no card" and counted in K1.
+
+**Wiring the approval signal.** The CLI gates and annotates from `checkedSuppressions` when it exists ([index.ts#L62-L96](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/eng/tools/typespec-suppressions/src/index.ts#L62-L96)). `Summarize Checks` applies `typespec-suppressions-review-required` from the same subset and requires `typespec-suppressions-approved` to merge ([labelling.ts#L1185-L1196](https://github.com/Azure/azure-rest-api-specs/blob/699b1cecd72ba8c3fb61586603b1225b0abfcb20/.github/workflows/src/summarize-checks/labelling.ts#L1185-L1196)). So:
+
+- Blocking findings from the new categories are added to `checkedSuppressions.requiresApproval`. Warning-mode findings go only to the annotations, the summary and a new `findings` array in the JSON report.
+- The "TypeSpec suppressions requiring review" comment lists each category separately.
+- The report records a digest of the blocking findings. If the digest changes after approval, `Summarize Checks` removes the approval label. Today's code does not do this; it is a proposed change for EngSys.
 
 **Nightly (not blocking):** rotating gate runs and the post-enablement mining from 6.5. A regression beyond the confidence interval opens an issue.
+
+### 6.7 Structured suppression reasons
+
+#### Syntax
+
+`#suppress "<rule>" "<Kind> [<PATTERN-ID>]: <justification>"`
+
+- **Kind:** from a closed list shared by all cards: `Back compat`, `SDK-only`, `False positive`, `By design`, `Tracked #<issue>`. Each card pattern declares which kinds it allows; for example `MER-SDK-ONLY` allows only `SDK-only`.
+- **Pattern:** an id from that rule's card.
+- **Justification:** at least 20 characters, and not identical to the card's template text.
+
+Example:
+
+```tsp
+#suppress "@azure-tools/typespec-azure-resource-manager/missing-error-response" "SDK-only [MER-SDK-ONLY]: client.tsp override that renames the list operation for .NET; no REST effect"
+```
+
+Why structure helps: pattern ids connect a suppression to its card, its tests and the metrics (SC3, K2). Today 10,043 of the 10,065 suppressions for the 28 rules start with the same `Back compat:` text (section 2.4). That text tells neither an agent nor an approver which pattern applies, or whether the reason is true. The compiler does not even require a reason: `parseDirective` defaults a missing message to the empty string ([directives.ts#L4-L13](https://github.com/microsoft/typespec/blob/87ec8bdee9d6f0d8902852c4868a8c178e832806/packages/compiler/src/core/directives.ts#L4-L13)).
+
+#### What "required" means, and how it is enforced
+
+"Required" is a CI outcome. It applies only to _new or changed_ suppressions of rules that have a card; existing suppressions are never failed for their format.
+
+| Level       | Who enforces                                                                                           | Effect of a missing or bad reason                                                                                                                        | When                                                |
+| ----------- | ------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| 1. Guided   | Authoring skill (writes reasons from the card template); ARM reviewer (asks for them, citing the card) | Agent output or review comment only                                                                                                                      | Pilot onward                                        |
+| 2. Warned   | `TypeSpec Suppressions` check                                                                          | Inline `::warning` annotation, a summary entry and a `findings` record; the check result is unchanged                                                    | Pilot onward, for every rule with a card            |
+| 3. Required | `TypeSpec Suppressions` check                                                                          | The finding joins `checkedSuppressions`; `Summarize Checks` requires `typespec-suppressions-approved`. It is cleared by fixing the reason or by approval | Per rule, once the promotion criterion below is met |
+
+What the check validates, from cheapest to most specific:
+
+1. **Syntax:** the kind is in the closed list, and the justification has the minimum length and is not the template text.
+2. **The pattern exists** in that rule's card at the base commit, and allows that kind.
+3. **The pattern agrees with the classifier** (6.5). For example, `[MER-SDK-ONLY]` on a declaration with a REST route fails.
+
+Check 3 catches a tag that contradicts the declaration, which is the failure behind the SDK-only candidates for `missing-error-response` (306 by the file-kind proxy). It cannot catch a true tag with a false justification. That remains the job of the reviewer agent and the human approver, with the card to guide them.
+
+**Promotion criterion (level 2 to level 3, per rule).**
+
+- Every warning is recorded in the `findings` array with its rule, pattern, check that fired, and PR.
+- ARM triage adjudicates a weekly sample of warnings as correct or false-flag.
+- A rule is promoted when at least 30 of its warnings have been adjudicated and the Wilson 95% upper bound on the false-flag rate is below 10%. With 30 adjudicated and 0 false flags, the upper bound is 0.114; the minimum sample that clears 10% with no false flags is 35.
+- Rules with too few warnings stay at level 2. Few warnings means the rule rarely matters, so this costs little.
+- Inherited findings have their own criterion: at least 20 adjudicated, with precision of at least 0.9, before a `re-justify` policy can block.
+
+#### Retrofitting existing suppressions (selective)
+
+Existing suppressions are not bulk-rewritten. The classifier proposes retrofit batches that meet either criterion:
+
+- **High volume:** the patterns that together cover at least 80% of a rule's suppressions. For the 28 rules, that is mainly the `Back compat` patterns on legacy declarations.
+- **Instructive:**
+  - patterns used as held-out fixtures;
+  - patterns where reviewers disagreed (6.5).
+
+Retrofit PRs only insert tags, which the check verifies mechanically as "retagged" (6.6). Correcting a misleading reason, such as the SDK-only candidates above, changes the justification, so it goes through normal review in its own PR. A suppression the compiler reports as unused is removed rather than retagged; the compiler already tracks unused suppressions and has a code fix that removes them ([suppression-tracking.ts#L57-L74](https://github.com/microsoft/typespec/blob/87ec8bdee9d6f0d8902852c4868a8c178e832806/packages/compiler/src/core/suppression-tracking.ts#L57-L74), [#L243](https://github.com/microsoft/typespec/blob/87ec8bdee9d6f0d8902852c4868a8c178e832806/packages/compiler/src/core/suppression-tracking.ts#L243)). SC3 tracks retrofit progress.
+
+#### Stretch goal: structure in the core suppression system
+
+Today a `SuppressDirective` has `name`, `code` and a free-text `message`, plus the syntax `node` it inherits ([types.ts#L3186-L3203](https://github.com/microsoft/typespec/blob/87ec8bdee9d6f0d8902852c4868a8c178e832806/packages/compiler/src/core/types.ts#L3186-L3203)). The parser accepts any number of identifier or string-literal arguments ([parser.ts#L1772-L1816](https://github.com/microsoft/typespec/blob/87ec8bdee9d6f0d8902852c4868a8c178e832806/packages/compiler/src/core/parser.ts#L1772-L1816)), but `parseDirective` keeps only the first two ([directives.ts#L4-L13](https://github.com/microsoft/typespec/blob/87ec8bdee9d6f0d8902852c4868a8c178e832806/packages/compiler/src/core/directives.ts#L4-L13)). Structure exists only as the reason-string convention, plus the check proposed above. Options:
+
+| Option                                                                                                                                                                                                                                                        | Pros                                                                                                                                                                                                                                                                              | Cons                                                                                                                                                                                                                                                                       |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **A. Convention plus the specs CI check (proposed above; not built yet)**                                                                                                                                                                                     | No upstream change; reuses `TypeSpec Suppressions`                                                                                                                                                                                                                                | Agents learn about a bad reason only from CI or review, not from `tsp compile`; every other consumer must re-parse the string; no editor support                                                                                                                           |
+| **B. Rules declare suppression kinds and patterns (recommended stretch).** `createRule` gains an optional list of allowed kinds and patterns. The linter validates `#suppress` reasons for that rule and emits a warning such as `invalid-suppression-reason` | The warning appears in `tsp compile` output, which the authoring agent already reads in its fix loop. One implementation serves all repos. The guide's pattern ids become part of the rule definition. Editor completions for pattern ids would be follow-up language-server work | Needs upstream design and review; patterns ship only with a package release, so playbook-only patterns still need A                                                                                                                                                        |
+| **C. Structured directive arguments**, for example a third argument holding the pattern                                                                                                                                                                       | Machine-readable without string parsing                                                                                                                                                                                                                                           | Needs new syntax (`pattern:…` does not parse today) or new positional meaning, plus formatter, language-server and `typespec-suppressions` changes                                                                                                                         |
+| **D. Centralized `@@suppress` file** ([microsoft/typespec#11615](https://github.com/microsoft/typespec/issues/11615))                                                                                                                                         | Keeps legacy debt out of source                                                                                                                                                                                                                                                   | Closed as not planned. A core maintainer noted that suppression targets are syntax rather than types and have no reference syntax, and that inline suppressions were found clearer ([comment](https://github.com/microsoft/typespec/issues/11615#issuecomment-5452001304)) |
+
+Recommendation: build A during the pilot, and propose B upstream once the pilot shows which kinds and patterns are stable. B keeps the inline model the core team prefers, and moves the check into the compile loop that agents already run.
 
 ## 7. Metrics
 
@@ -767,14 +862,14 @@ Targets are proposals for decision in section 9. "Pilot measures" means the pilo
 
 ### 7.1 Spec correctness
 
-| Metric and definition (source)                                                                                                                                                                                                                                                                                                       | Baseline → target                                                             |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------- |
-| **SC1 New-code suppressions.** Suppressions of enabled rules, added by PRs other than enablement PRs, on declarations that are new or that newly appear in a version. (Suppressions report joined with a compiler pass over versions per declaration)                                                                                | Not measured → 0 without ARM approval                                         |
-| **SC2 Version inheritance.** API versions added where a back-compat suppression covers a declaration present in the new version. (Same compiler pass)                                                                                                                                                                                | Not measured; 179 services exposed → every instance reviewed                  |
-| **SC3 Reason quality.** Share of suppressions of enabled rules whose reason carries a valid pattern id that agrees with the classifier. Reported for two populations: the rollout cohort (the 28 explicitly enabled rules) and the effective ruleset (every rule the specs ruleset enables, including upstream rules). (Corpus scan) | Cohort: 0% of 10,065; effective: pilot measures → 100% of new suppressions    |
-| **SC4 Legacy debt.** Suppressions per enabled rule, for the same two populations. (Weekly corpus scan)                                                                                                                                                                                                                               | Cohort: 10,065; effective: pilot measures → not increasing outside enablement |
-| **SC5 Lint-caused CI failures.** Share of spec PRs whose `TypeSpec Validation` check fails because of a linter diagnostic, by rule, and commits until the check is green. (Check logs)                                                                                                                                               | Not measured → falling quarter over quarter                                   |
-| **SC6 Unintended contract change.** PRs whose lint fixes change the OpenAPI output for a published version without a breaking-change approval label. (OpenAPI diff in CI)                                                                                                                                                            | Not measured → 0                                                              |
+| Metric and definition (source)                                                                                                                                                                                                                                                                                                                                                | Baseline → target                                                             |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| **SC1 New-code suppressions.** Suppressions of enabled rules, added by PRs other than enablement PRs, on declarations that are new or that newly appear in a version. (Suppressions report joined with a compiler pass over versions per declaration)                                                                                                                         | Not measured → 0 without ARM approval                                         |
+| **SC2 Version inheritance.** API versions added where a back-compat suppression covers a declaration present in the new version. (Same compiler pass)                                                                                                                                                                                                                         | Not measured; 179 services exposed → every instance reviewed                  |
+| **SC3 Reason quality.** Share of suppressions of enabled rules whose reason carries a valid pattern id that agrees with the classifier. Reported for two populations: the rollout cohort (the 28 explicitly enabled rules) and the effective ruleset (every rule the specs ruleset enables, including upstream rules). (Corpus scan)                                          | Cohort: 0% of 10,065; effective: pilot measures → 100% of new suppressions    |
+| **SC4 Legacy debt.** Suppressions per enabled rule, for the same two populations. (Weekly corpus scan)                                                                                                                                                                                                                                                                        | Cohort: 10,065; effective: pilot measures → not increasing outside enablement |
+| **SC5 Lint-caused CI failures.** Share of spec PRs whose `TypeSpec Validation` check fails because of a linter diagnostic, by rule, and commits until the check is green. (Check logs)                                                                                                                                                                                        | Not measured → falling quarter over quarter                                   |
+| **SC6 Published contract change.** Share of spec PRs that change a published version's checked-in OpenAPI JSON outside the documentation allowlist (6.4) without a breaking-change approval label. This is measured per PR and not attributed to lint fixes; attribution comes from the evaluations, where the fix is known. (Normalized OpenAPI diff against the merge base) | Not measured → 0                                                              |
 
 ### 7.2 Knowledge coverage and freshness
 
@@ -809,7 +904,7 @@ Targets are proposals for decision in section 9. "Pilot measures" means the pilo
 ### 7.5 Tracking
 
 - **Records.** Each run appends one record per trial with these fields: run id, date, agent, suite, case, pattern, rule, variant, model, skill commit, card commit, package version, outcome per grader, cards read, bytes read, turns, tool calls, tokens, duration, and pass/fail. A weekly corpus job appends SC1–SC6 and K1–K3.
-- **Storage.** Raw `results.jsonl` files and session logs are kept as pipeline artifacts for 90 days. The records go to the metrics store chosen under D5.
+- **Storage.** Raw `results.jsonl` files and session logs are kept as pipeline artifacts for 90 days. Weekly aggregates are appended to the tracking issue (D5), which keeps the history.
 - **Reporting.** A weekly report goes to a pinned tracking issue, with one narrow table per category and links to per-rule detail. It flags any metric that regresses beyond its confidence interval.
 - **Ownership.** The ARM team owns the report; EngSys owns the pipeline.
 
@@ -827,11 +922,12 @@ Targets are proposals for decision in section 9. "Pilot measures" means the pilo
    - reviewer `plain-violation`, with the critic enabled, running in the real workflow;
    - pinned to the Vally version the suite already uses.
 4. **Agent edits:** make the changes in section 6.3.
-5. **Evaluations.**
+5. **Suppressions check, warning mode:** for the pilot rules, add structured-reason validation, the inherited and retagged categories, and the `findings` records (6.6, 6.7). Start the weekly adjudication sample.
+6. **Evaluations.**
    - Add the remaining cases for the pilot rules, with all three variants.
    - Wire a CI pipeline for smoke runs, gate runs and the nightly rotation.
    - Publish the first weekly report.
-6. **Decision point.** Continue only if, for the pilot rules:
+7. **Decision point.** Continue only if, for the pilot rules:
    - AE1 passes;
    - AE5 is at least 0.9;
    - AE2 is positive for at least one pattern;
@@ -839,24 +935,28 @@ Targets are proposals for decision in section 9. "Pilot measures" means the pilo
 
    Otherwise, revise the card format or the loading points first.
 
-7. **Scale.**
+8. **Scale.**
    - Backfill the other 26 rules, highest SC4 first.
-   - Make the suppression-reason check and the enablement gate blocking.
+   - Move structured reasons from level 2 (warned) to level 3 (required), rule by rule, using the criterion in 6.7. Make the enablement gate blocking.
+   - Run the selective retrofit batches (6.7).
    - Update the `create-linter-rule` and enablement skills.
    - Promote the corpus tools from the shared branch.
+9. **Stretch.** Propose rule-declared suppression kinds upstream to microsoft/typespec (option B in 6.7), using the kinds and patterns that proved stable in the pilot.
 
-## 9. Decisions needed
+## 9. Decisions
 
-| Decision (owner)                                                                                                                                                                          | Proposed default                                                                                                                                                             |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **D1.** Policy when a TypeSpec suppression covers a declaration present in a new API version (G4). (ARM API review)                                                                       | Flag it for ARM review. Never recommend a change to the OpenAPI output of a published version without explicit authorization.                                                |
-| **D2.** Suppression reason syntax, and whether to retag the 2,324 December suppressions. (ARM API review)                                                                                 | Required for new suppressions. Retag only the suppressions that the classifier confirms as SDK-only and that carry the misleading reason. 306 is a file-kind upper estimate. |
-| **D3.** Whether documentation-only changes to the OpenAPI output of a published version are acceptable, for example removing a locale from a link (Appendix A, item 20). (ARM API review) | Undecided. The playbook records the decision.                                                                                                                                |
-| **D4.** Evaluation budget, CI host (GitHub Actions or Azure DevOps), and model credentials. (EngSys and ARM)                                                                              | Smoke runs per PR, gate runs at enablement, and a nightly rotation; budget set after the pilot.                                                                              |
-| **D5.** Where the metrics store and the immutable corpus reports live. (EngSys)                                                                                                           | Pipeline artifacts plus a weekly issue until a store is chosen.                                                                                                              |
-| **D6.** Whether data-plane rules follow the same process. (Data-plane reviewers)                                                                                                          | Yes, after the ARM pilot.                                                                                                                                                    |
-| **D7.** Whether the website renders agent guides. (typespec-azure)                                                                                                                        | No. Exclude them from `tspd doc`.                                                                                                                                            |
-| **D8.** Whether Vally gains argument matching for `tool-calls`, or the harness parses session logs. (Vally maintainers)                                                                   | Add argument matching to Vally.                                                                                                                                              |
+D1–D5 record the plan owner's direction from review of the previous revision. D1, D2, D3 and D5 need ratification by the listed owner before the pilot. D4 is split: the pilot needs a temporary host, credentials and a spend cap at its start, and the production choice is made after the pilot. D6–D8 are open.
+
+| Decision (owner)                                                                                                                                                                          | Status and direction                                                                                                                                                                                                                                                                                                                                                                             |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **D1.** Policy when a TypeSpec suppression covers a declaration present in a new API version (G4). (ARM API review)                                                                       | **Directed: build on `TypeSpec Suppressions`.** A new "inherited" report category annotates each inherited suppression with its card's policy. It requires approval through the existing label only when that policy is `re-justify` (6.6). Never recommend a change to the OpenAPI output of a published version without explicit authorization, except documentation-only edits allowed by D3. |
+| **D2.** Suppression reason syntax, and retagging. (ARM API review)                                                                                                                        | **Directed:** required for new and changed suppressions, in three levels: guided, then warned, then a failing check (6.7). Existing suppressions are retagged selectively, choosing high-volume or instructive patterns. Proposing structured suppressions to the core compiler (option B in 6.7) is a stretch goal.                                                                             |
+| **D3.** Whether documentation-only changes to the OpenAPI output of a published version are acceptable, for example removing a locale from a link (Appendix A, item 20). (ARM API review) | **Directed: allowed.** Graders and SC6 normalize documentation-only fields (6.4).                                                                                                                                                                                                                                                                                                                |
+| **D4.** Evaluation budget, CI host (GitHub Actions or Azure DevOps), and model credentials. (EngSys and ARM)                                                                              | **Directed: production host and budget decided after the pilot.** Before the pilot starts: a temporary host, credentials, and a spend cap. Pilot cadence: smoke runs per PR, gate runs at enablement, nightly rotation; EF4 measures the cost.                                                                                                                                                   |
+| **D5.** Where the metrics store and the immutable corpus reports live. (EngSys)                                                                                                           | **Directed:** pipeline artifacts plus a weekly tracking issue. Raw artifacts expire after 90 days. Each weekly comment on the issue appends that week's aggregate table, one row per metric and series, so the history outlives the artifacts. Open: durable storage for full corpus reports, which playbooks cite for longer than 90 days.                                                      |
+| **D6.** Whether data-plane rules follow the same process. (Data-plane reviewers)                                                                                                          | Yes, after the ARM pilot.                                                                                                                                                                                                                                                                                                                                                                        |
+| **D7.** Whether the website renders agent guides. (typespec-azure)                                                                                                                        | No. Exclude them from `tspd doc`.                                                                                                                                                                                                                                                                                                                                                                |
+| **D8.** Whether Vally gains argument matching for `tool-calls`, or the harness parses session logs. (Vally maintainers)                                                                   | Add argument matching to Vally.                                                                                                                                                                                                                                                                                                                                                                  |
 
 ## 10. Rigor
 
@@ -873,6 +973,8 @@ Targets are proposals for decision in section 9. "Pilot measures" means the pilo
 - **Claims were not tied to examples.** "Enablement knowledge is lost" rested on counts of suppressions, not on specific facts and the agent mistakes they would cause.
 - **Abstractions were left undefined.** "Overlay" and "same schema" were named but never specified, and the drafts had no worked example.
 - **There were no metrics, baselines or statistics.**
+- **Existing enforcement was named but not traced.** Revision 3 cited the `TypeSpec Suppressions` check as "the right hook" without reading what it compares or what it blocks on. Tracing it (G6) shows that it cannot see inherited suppressions, and that it blocks only for 2 of the 28 rules. Both facts change the design (6.6).
+- **Policy words were left undefined.** "Required for new suppressions" did not say who enforces it, what happens on a violation, or when enforcement starts. Section 6.7 now gives each level an enforcer, an effect and an entry criterion.
 - **The independent review graded the wrong thing.** It looked for design flaws, not whether each of your requirements was met with concrete, checkable content. This revision was reviewed against a rubric built from your requirements. That review still found problems, which are now fixed:
   - The reviewer would not have loaded a card for a violation that has no suppression.
   - The statistical gate was impossible to pass: 5 of 5 trials gives a Wilson lower bound of 0.57, not 0.6.
@@ -882,14 +984,17 @@ Targets are proposals for decision in section 9. "Pilot measures" means the pilo
 ### Process changes
 
 1. **Requirements traceability.** Number every request and critique, and map each one to the section that satisfies it ([Appendix B](#appendix-b-requirements-traceability)).
-2. **Consumer trace first.** Before designing a mechanism, record each consumer's triggers, tools, sources and trust rules, with line citations. Walk each proposed mechanism through every workflow path, such as the fast path and full review, and validation with and without the MCP tool.
+2. **Consumer and prior-art trace first.**
+   - Before designing a mechanism, record each consumer's triggers, tools, sources and trust rules, with line citations.
+   - Do the same for every existing check or tool the design touches: what it compares, what it blocks on, how it is cleared, and what it outputs.
+   - Walk each proposed mechanism through every workflow path, such as the fast path and full review, and validation with and without the MCP tool.
 3. **Specificity test.** Every mechanism must name:
    - the file it changes;
    - the trigger that activates it;
    - the test that proves it works;
    - the metric that tracks it.
 
-   Every claim needs a pinned link. Every count needs its method.
+   Every claim needs a pinned link. Every count needs its method. Every policy word, such as "required", "gated" or "flagged", names who enforces it, what the effect is, and when it starts.
 
 4. **Worked example.** Apply the design to one real rule from start to finish, with complete snippets that compile.
 5. **Rubric review, then fact-check.** The reviewer grades each requirement as Met, Partial or Missing, re-derives at least 10 claims from source, and checks every statistical claim by computing it. Publish only when every requirement is Met.
@@ -940,19 +1045,21 @@ Legend:
 
 ## Appendix B: requirements traceability
 
-| Requirement                                                                     | Where addressed                                                                                                                   |
-| ------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| Evaluate the proposal with evidence                                             | [Section 3](#3-evaluation-of-the-original-proposal)                                                                               |
-| Alternatives with evidence-based pros and cons                                  | [Section 4](#4-alternatives)                                                                                                      |
-| A recommendation                                                                | [Section 5](#5-recommendation)                                                                                                    |
-| Automate and enforce knowledge creation and validation as part of rule creation | Sections [6.4](#64-evaluation-proving-agents-apply-the-knowledge) and [6.6](#66-enforcement)                                      |
-| Capture knowledge learned during enablement and later fixes                     | [Section 6.5](#65-capturing-knowledge-from-enablement-and-corpus-analysis)                                                        |
-| Keep shared-branch prompts, skills and analysis                                 | Section 6.5 (the shared-branch rule and corpus analysis)                                                                          |
-| Human and AI documents, as both knowledge and evaluation sources                | Sections [6.1](#61-the-documents) and 6.2 (the human doc's examples are compiled), and 6.4 (the `human-doc` case)                 |
-| How the authoring skill and ARM review agents pick up the knowledge             | Sections [2.1](#21-how-each-agent-gets-knowledge-today) and [6.3](#63-how-each-agent-loads-the-card)                              |
-| How to evaluate whether agents apply the knowledge                              | Section 6.4, levels 3 and 4                                                                                                       |
-| Specific examples of missed knowledge                                           | [Section 2.3](#23-what-knowledge-is-lost-specific-examples) and Appendix A                                                        |
-| Define the overlay: contents, use, and evaluation of its effect                 | Section 6.1 (spec playbook, worked example); 6.3 (loading); 6.4 (playbook lift from guide-only against full card; held-out cases) |
-| Quantified metrics: definition, measurement and tracking                        | [Section 7](#7-metrics) and section 2.4                                                                                           |
-| Replace "same schema" with real differences and examples                        | Sections 6.1 and [6.2](#62-what-the-documents-actually-share)                                                                     |
-| Rigor, open questions, and what the prompt should include                       | Sections [9](#9-decisions-needed) and [10](#10-rigor)                                                                             |
+| Requirement                                                                                                          | Where addressed                                                                                                                   |
+| -------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| Evaluate the proposal with evidence                                                                                  | [Section 3](#3-evaluation-of-the-original-proposal)                                                                               |
+| Alternatives with evidence-based pros and cons                                                                       | [Section 4](#4-alternatives)                                                                                                      |
+| A recommendation                                                                                                     | [Section 5](#5-recommendation)                                                                                                    |
+| Automate and enforce knowledge creation and validation as part of rule creation                                      | Sections [6.4](#64-evaluation-proving-agents-apply-the-knowledge) and [6.6](#66-enforcement)                                      |
+| Capture knowledge learned during enablement and later fixes                                                          | [Section 6.5](#65-capturing-knowledge-from-enablement-and-corpus-analysis)                                                        |
+| Keep shared-branch prompts, skills and analysis                                                                      | Section 6.5 (the shared-branch rule and corpus analysis)                                                                          |
+| Human and AI documents, as both knowledge and evaluation sources                                                     | Sections [6.1](#61-the-documents) and 6.2 (the human doc's examples are compiled), and 6.4 (the `human-doc` case)                 |
+| How the authoring skill and ARM review agents pick up the knowledge                                                  | Sections [2.1](#21-how-each-agent-gets-knowledge-today) and [6.3](#63-how-each-agent-loads-the-card)                              |
+| How to evaluate whether agents apply the knowledge                                                                   | Section 6.4, levels 3 and 4                                                                                                       |
+| Specific examples of missed knowledge                                                                                | [Section 2.3](#23-what-knowledge-is-lost-specific-examples) and Appendix A                                                        |
+| Define the overlay: contents, use, and evaluation of its effect                                                      | Section 6.1 (spec playbook, worked example); 6.3 (loading); 6.4 (playbook lift from guide-only against full card; held-out cases) |
+| Quantified metrics: definition, measurement and tracking                                                             | [Section 7](#7-metrics) and section 2.4                                                                                           |
+| Replace "same schema" with real differences and examples                                                             | Sections 6.1 and [6.2](#62-what-the-documents-actually-share)                                                                     |
+| Rigor, open questions, and what the prompt should include                                                            | Sections [9](#9-decisions) and [10](#10-rigor)                                                                                    |
+| Account for the existing `TypeSpec Suppressions` check (D1 feedback)                                                 | G4 and G6 in [section 2.1](#21-how-each-agent-gets-knowledge-today); [section 6.6](#66-enforcement)                               |
+| Define "required" for structured reasons and how it is enforced; selective retrofit; core stretch goal (D2 feedback) | [Section 6.7](#67-structured-suppression-reasons)                                                                                 |
